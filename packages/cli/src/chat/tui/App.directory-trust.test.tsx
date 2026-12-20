@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatApp } from "./App.js";
+import { TRUST_TYPING_PAUSED } from "./components/TrustPrompt.js";
 import { createTrackedInkRenderer } from "./ink-test-renderer.test-helper.js";
 import { createMockTuiController } from "./mock-controller.js";
 import type { ChatTuiController, TuiStatus } from "./types.js";
@@ -161,7 +162,8 @@ describe("ChatApp — TUI-B08 trust card (X16: first, one Enter, typing visible)
     expect(existsSync(directoryTrustStorePath(env))).toBe(false);
   });
 
-  it("text typed while the card is up is SHOWN under it, then waits in the composer", async () => {
+  // paused trust input — typed input no longer hides under the card while Enter is visibly refused.
+  it("pauses typing with a visible instruction and does not queue it in the composer", async () => {
     const { ws, env } = setup();
     const { controller } = controllerWithTrustSpy();
     const { lastFrame, stdin } = render(
@@ -170,12 +172,14 @@ describe("ChatApp — TUI-B08 trust card (X16: first, one Enter, typing visible)
     );
     await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/trust check/i));
     stdin.write("list the 2 largest files");
-    await vi.waitFor(() => expect(flat(lastFrame())).toContain("› list the 2 largest files · kept for your message"));
-    expect(lastFrame() ?? "").toMatch(/trust check/i); // typing decided nothing
+    await vi.waitFor(() => expect(flat(lastFrame())).toContain(TRUST_TYPING_PAUSED));
+    expect(flat(lastFrame())).not.toContain("list the 2 largest files");
+    stdin.write("\r");
+    await sleep(50);
+    expect(lastFrame() ?? "").toMatch(/trust check/i);
     stdin.write("\x1b");
     await vi.waitFor(() => expect(lastFrame() ?? "").not.toMatch(/trust check/i));
-    await vi.waitFor(() => expect(flat(lastFrame())).toContain("› list the 2 largest files"));
-    expect(flat(lastFrame())).not.toContain("kept for your message"); // the composer itself holds it now
+    expect(flat(lastFrame())).not.toContain("list the 2 largest files");
   });
 });
 

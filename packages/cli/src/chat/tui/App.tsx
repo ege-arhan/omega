@@ -4813,6 +4813,7 @@ export function ChatApp({ controller, initialStatus, theme: themeProp = defaultT
           {...(wizardStateRef.current !== undefined ? { initialState: wizardStateRef.current } : {})}
           onStateChange={(next) => { wizardStateRef.current = next; }}
           onStrayInput={captureOverlayDraft}
+          onStrayErase={() => composerDraft.edit(Array.from(composerDraft.editable()).slice(0, -1).join(""))}
           onCommand={submitWizardCommand}
           onPickModel={(vendor) => {
             // TUI-B06 (FR-03): a provider with no key opens the key field for it; saving the key completes

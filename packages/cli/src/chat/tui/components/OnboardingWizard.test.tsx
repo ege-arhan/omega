@@ -416,6 +416,29 @@ describe("OnboardingWizard (render + keystrokes)", () => {
     expect(onLogin).not.toHaveBeenCalled();
   });
 
+  it("Backspace and Delete edit the kept draft without choosing setup", async () => {
+    const onQuickStart = vi.fn();
+    const onStrayInput = vi.fn();
+    const onStrayErase = vi.fn();
+    const { stdin } = render(
+      <OnboardingWizard
+        theme={defaultTuiTheme}
+        options={options}
+        {...noop}
+        onQuickStart={onQuickStart}
+        onStrayInput={onStrayInput}
+        onStrayErase={onStrayErase}
+      />
+    );
+    stdin.write("abc");
+    stdin.write("\u007f");
+    stdin.write("\u001b[3~");
+    await vi.waitFor(() => expect(onStrayErase).toHaveBeenCalledTimes(2));
+    stdin.write("\r");
+    await vi.waitFor(() => expect(onStrayInput).toHaveBeenCalledWith("abc"));
+    expect(onQuickStart).not.toHaveBeenCalled();
+  });
+
   it("guided path (press 2) reaches the welcome step with the indicator", async () => {
     const { stdin, lastFrame } = render(<OnboardingWizard theme={defaultTuiTheme} options={options} {...noop} />);
     stdin.write("2"); // choose guided

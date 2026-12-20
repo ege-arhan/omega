@@ -1,7 +1,7 @@
 import { CONSENT_SHORTCUT_ARM_MS } from "../consent-gesture.js";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "ink-testing-library";
-import { TRUST_OPTIONS, TrustPrompt, trustCardOpensOn, trustCommandCard, trustDefaultIndex, trustPromptAction, trustRememberLine,
+import { TRUST_OPTIONS, TRUST_TYPING_PAUSED, TrustPrompt, trustCardOpensOn, trustCommandCard, trustDefaultIndex, trustPromptAction, trustRememberLine,
   trustSafeIndex, type TrustPromptChoice
 } from "./TrustPrompt.js";
 import { buildTrustCeremony } from "../../directory-trust.js";
@@ -164,19 +164,18 @@ describe("TrustPrompt render", () => {
       <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_ESCALATED} columns={100} onDecide={() => {}} />
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toMatch(/New directory — trust check/);
+    expect(frame).toMatch(/Trust check: do you trust this folder\?/);
     expect(frame).toContain("/work/project-a/sub");
-    expect(frame).toMatch(/prompt injection/i);
-    expect(frame).toMatch(/risky shell/i);
-    expect(frame).toMatch(/cannot self-approve/i);
+    expect(frame).toContain("Omega can read, edit and run files here. Only trust folders you know.");
     expect(frame).toMatch(/repository extends above/i);
     // both choices offered — as a select list, NOT as bare-letter binds (T4)
     expect(frame).toContain("trust this directory");
     expect(frame).toContain("run reduced");
     const flat = flatten(frame);
     expect(flat).toContain("Enter: trust this directory · ↓ then Enter: run reduced · esc decide later");
-    expect(flat).toContain("[ ] remember (space) — off: this session only; asked again next launch");
-    expect(flat).toContain("~/.omega/directory-trust (out-of-repo) · /trust changes it · /trust reset");
+    expect(flat).toContain("[ ] remember (space): keep this choice for next time");
+    // standard trust card — the standard confirm card: no threat-model wall, no log path, no contract version.
+    expect(flat).not.toMatch(/cannot self-approve|out-of-repo|· v1/);
     // TUI-B08 — the old footer promised an undo that was "delete that file" (which fails every directory closed).
     expect(flat).not.toMatch(/delete that file/);
   });
@@ -198,7 +197,6 @@ describe("TrustPrompt render", () => {
     );
     const frame = lastFrame() ?? "";
     expect(frame).not.toContain("▲");
-    expect(frame).toMatch(/directory only/i);
   });
 
   it("keeps both decisions legible within a 40-column terminal", () => {
@@ -208,7 +206,6 @@ describe("TrustPrompt render", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("trust this directory");
     expect(frame).toContain("run reduced");
-    expect(frame).toMatch(/directory-trust|out-of-repo/i);
     expect(frame.split("\n").every((line) => line.length <= 40)).toBe(true);
   });
 
@@ -271,7 +268,7 @@ describe("TrustPrompt render", () => {
     clock.advance(CONSENT_SHORTCUT_ARM_MS);
     stdin.write(" ");
     await sleep(SETTLE);
-    expect(flatten(lastFrame() ?? "")).toContain("[x] remember (space) — saved with a receipt; /trust changes it later");
+    expect(flatten(lastFrame() ?? "")).toContain("[x] remember (space): keep this choice for next time");
     expect(onDecide).not.toHaveBeenCalled();
     stdin.write("\r");
     await sleep(SETTLE);
@@ -279,7 +276,7 @@ describe("TrustPrompt render", () => {
     expect(onDecide).toHaveBeenCalledWith({ kind: "decide", decision: "trusted", remember: true });
   });
 
-  it("Space pressed before the card is armed is text: it saves nothing and the barrier stands", async () => {
+  it("Space pressed before the card is armed is typing: it saves nothing, is not kept, and the barrier stands", async () => {
     const clock = testClock();
     const onDecide = vi.fn();
     const onStrayInput = vi.fn();
@@ -290,11 +287,29 @@ describe("TrustPrompt render", () => {
     clock.advance(CONSENT_SHORTCUT_ARM_MS - 1);
     stdin.write(" ");
     await sleep(SETTLE);
-    expect(onStrayInput).toHaveBeenCalledWith(" ");
-    expect(flatten(lastFrame() ?? "")).toContain("remember is off after typing here: this session only (/trust saves later)");
+    expect(onStrayInput).not.toHaveBeenCalled();
+    expect(flatten(lastFrame() ?? "")).toContain(TRUST_TYPING_PAUSED);
+    expect(flatten(lastFrame() ?? "")).not.toContain("remember (space)");
     stdin.write("\r");
     await sleep(SETTLE);
     expect(onDecide).not.toHaveBeenCalled();
+  });
+
+  it("Backspace and Delete after typing decide nothing and keep the pause (paused trust input, trust card editing)", async () => {
+    const onDecide = vi.fn();
+    const { stdin, lastFrame } = render(
+      <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={onDecide} />
+    );
+    await sleep(SETTLE);
+    await type(stdin, "abc");
+    stdin.write("\u007f");
+    await sleep(SETTLE);
+    stdin.write("\u001b[3~");
+    await sleep(SETTLE);
+    stdin.write("\r");
+    await sleep(SETTLE);
+    expect(onDecide).not.toHaveBeenCalled();
+    expect(flatten(lastFrame() ?? "")).toContain(TRUST_TYPING_PAUSED);
   });
 
   it("Ctrl-C stays on the trust card with an exit warning instead of deciding later (BUG-007)", async () => {
@@ -317,17 +332,18 @@ describe("TrustPrompt · a typed sentence never decides (T4)", () => {
   const SENTENCES = ["ok do this instead", "stop, run the tests first", "actually never mind just say hello"];
 
   for (const sentence of SENTENCES) {
-    it(`"${sentence}" decides nothing and is preserved in full`, async () => {
+    it(`"${sentence}" decides nothing, is not kept, and the card asks for the trust choice first`, async () => {
       const onDecide = vi.fn();
       const onStrayInput = vi.fn();
-      const { stdin } = render(
+      const { stdin, lastFrame } = render(
         <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={onDecide} onStrayInput={onStrayInput} />
       );
       await sleep(SETTLE);
       await type(stdin, sentence);
       await sleep(SETTLE);
       expect(onDecide).not.toHaveBeenCalled();
-      expect(onStrayInput.mock.calls.map((c) => c[0] as string).join("")).toBe(sentence);
+      expect(onStrayInput).not.toHaveBeenCalled();
+      expect(flatten(lastFrame() ?? "")).toContain(TRUST_TYPING_PAUSED);
     });
 
     it(`"${sentence}" + Enter still decides nothing, and the refusal is visible`, async () => {
@@ -340,7 +356,7 @@ describe("TrustPrompt · a typed sentence never decides (T4)", () => {
       stdin.write("\r");
       await sleep(SETTLE);
       expect(onDecide).not.toHaveBeenCalled();
-      expect(lastFrame() ?? "").toMatch(/typing/i);
+      expect(flatten(lastFrame() ?? "")).toContain(TRUST_TYPING_PAUSED);
     });
   }
 
@@ -506,8 +522,9 @@ describe("TrustPrompt · one reflex keystroke after typing takes the safe outcom
     }
   });
 
-  // The promise the prompt makes in its own hint row: "your typing is kept for your next message".
-  it("keeps the user's typing for the composer — the hint promises it, so it must be true", async () => {
+  // paused trust input — the card used to promise "your typing is kept", keep it out of sight, then refuse Enter. Typing is now
+  // paused: nothing reaches the composer and the card says what to press.
+  it("pauses typing until a choice: nothing reaches the composer and the card says what to press", async () => {
     const onStrayInput = vi.fn();
     const { stdin, lastFrame } = render(
       <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={() => {}} onStrayInput={onStrayInput} />
@@ -515,8 +532,11 @@ describe("TrustPrompt · one reflex keystroke after typing takes the safe outcom
     await sleep(SETTLE);
     await type(stdin, "let me check that first");
     await sleep(SETTLE);
-    expect(onStrayInput.mock.calls.map((c) => c[0] as string).join("")).toBe("let me check that first");
-    expect(flatten(lastFrame() ?? "")).toMatch(/your typing is kept for your next message/i);
+    expect(onStrayInput).not.toHaveBeenCalled();
+    const flat = flatten(lastFrame() ?? "");
+    expect(flat).toContain(TRUST_TYPING_PAUSED);
+    expect(flat).toContain("press ↑ or ↓ first, then Enter · esc decide later");
+    expect(flat).not.toMatch(/your typing is kept/i);
   });
 });
 
@@ -596,10 +616,9 @@ describe("TrustPrompt · where the card opens (lead rulings 270 and 307)", () =>
             current={`${saved} (saved 2026-10-24T00:00:00.000Z)`} opensOn={trustCardOpensOn({ card: "command", saved, now: verified(saved) })} saved={saved} />
         );
         await sleep(SETTLE);
-        const row = `[ ] remember (space) — off: this session only; next launch: saved ${saved}`;
+        // standard trust card — the saved choice is named once, on the "now" row; the remember row no longer repeats it.
         expect(flatten(lastFrame() ?? "")).not.toContain("asked again next launch");
-        // one terminal row, unwrapped, inside the card's border
-        expect((lastFrame() ?? "").split("\n").some((line) => line.includes(row))).toBe(true);
+        expect((lastFrame() ?? "").split("\n").some((line) => line.includes(`now ${saved} (saved 2026-10-24T00:00:00.000Z)`))).toBe(true);
         unmount();
       }
       // control: nothing saved (the launch card, or /trust with nothing saved) — the next launch does ask again
@@ -607,7 +626,7 @@ describe("TrustPrompt · where the card opens (lead rulings 270 and 307)", () =>
         <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={columns} onDecide={() => {}} />
       );
       await sleep(SETTLE);
-      expect(flatten(lastFrame() ?? "")).toContain("[ ] remember (space) — off: this session only; asked again next launch");
+      expect(flatten(lastFrame() ?? "")).toContain("[ ] remember (space): keep this choice for next time");
       unmount();
     }
   });

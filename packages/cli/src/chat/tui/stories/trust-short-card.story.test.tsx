@@ -38,7 +38,7 @@ function visibleLines(frame: string): string[] {
 }
 
 describe("story: trust short-card", () => {
-  it("the wide card is a short risk+always+choice card, not a threat-model wall", () => {
+  it("the wide card is a short question+risk+choice card, not a threat-model wall (standard trust card)", () => {
     const { lastFrame } = render(
       <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_ESCALATED} columns={100} onDecide={() => {}} />
     );
@@ -46,9 +46,7 @@ describe("story: trust short-card", () => {
     const lines = visibleLines(frame);
     expect(lines.length).toBeLessThan(16);
     expect(frame).toMatch(/trust check/i);
-    expect(frame).toMatch(/prompt injection/i);
-    expect(frame).toMatch(/risky shell/i);
-    expect(frame).toMatch(/cannot self-approve/i);
+    expect(frame).toMatch(/Only trust folders you know/);
     expect(frame).toContain("run reduced");
     expect(frame).toContain("trust this directory");
     expect(frame).not.toMatch(/\[t\]/);
@@ -69,8 +67,7 @@ describe("story: trust short-card", () => {
     expect(frame).toContain("run reduced");
     expect(frame).toContain("trust this directory");
     expect(lines.every((line) => line.length <= 40)).toBe(true);
-    expect(frame).toMatch(/Risk: prompt injection/);
-    expect(frame).toMatch(/Always: risky shell/);
+    expect(frame).toMatch(/Files here can steer the model/);
   });
 
   it("App gives the first-run trust card the 20x40 fullscreen viewport", async () => {
@@ -112,7 +109,7 @@ describe("story: trust short-card", () => {
       Object.defineProperty(stdout, "columns", { value: 40, configurable: true });
       rerender(element);
 
-      await vi.waitFor(() => expect(lastFrame() ?? "").toContain("trust check"));
+      await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/trust check/i));
       const frame = lastFrame() ?? "";
       expect(frame).toContain("run reduced");
       expect(frame).toContain("trust this directory");
@@ -122,7 +119,7 @@ describe("story: trust short-card", () => {
       expect(frame.split("\n").every((line) => line.length <= 40)).toBe(true);
 
       stdin.write("\x1b");
-      await vi.waitFor(() => expect(lastFrame() ?? "").not.toContain("trust check"));
+      await vi.waitFor(() => expect(lastFrame() ?? "").not.toMatch(/trust check/i));
       const compactFrame = lastFrame() ?? "";
       expect(compactFrame).toContain("managed · active");
       expect(compactFrame).toContain("type a task, or /help");
@@ -155,7 +152,7 @@ describe("story: trust short-card", () => {
       await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/trust check/i));
       stdin.write("stop, run the tests first");
       stdin.write("\r");
-      await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/you were typing/i));
+      await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/Answer the trust check first, then type your message\./));
       expect(lastFrame() ?? "").toMatch(/trust check/i);
       expect(resolveDirectoryTrust({ workspaceRoot: ws, env }).decision).not.toBe("trusted");
       expect(resolveDirectoryTrust({ workspaceRoot: ws, env }).decision).not.toBe("reduced");

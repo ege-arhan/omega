@@ -19,6 +19,7 @@ import {
   resolveClaudeCodeChatBackend,
   runClaudeCodeAuthLogin,
 } from "./claude-code-backend.js";
+import { CLAUDE_CODE_NO_TOOLS_NOTE } from "./claude-code-tool-markup.js";
 import { setManagedSettingsSystemPathForTests } from "./managed-settings.js";
 
 function makeRequest(
@@ -269,6 +270,69 @@ describe("parseClaudeCodeStreamLine & buildClaudeCodeTurnPrompt", () => {
 });
 
 describe("createClaudeCodeChatProvider & resolveClaudeCodeChatBackend", () => {
+  it("explains that tools are unavailable and hides tool-call markup split across chunks", async () => {
+    const records: FakeChildRecord[] = [];
+    const provider = createClaudeCodeChatProvider({
+      claudePath: "/usr/local/bin/claude",
+      model: CLAUDE_CODE_DEFAULT_MODEL,
+      cwd: "/tmp/ws",
+      env: { PATH: "/usr/bin" } as NodeJS.ProcessEnv,
+      spawnImpl: (binary, args, opts) => {
+        const record: FakeChildRecord = {
+          binary,
+          args: [...args],
+          env: opts.env,
+          cwd: opts.cwd,
+          stdinText: "",
+          killedSignals: [],
+        };
+        records.push(record);
+        const { child } = makeFakeChild((proc, stdinText) => {
+          record.stdinText = stdinText;
+          const delta = (text: string): void => {
+            proc.stdout.write(
+              `${JSON.stringify({
+                type: "stream_event",
+                event: {
+                  type: "content_block_delta",
+                  delta: { type: "text_delta", text },
+                },
+              })}\n`,
+            );
+          };
+          delta("Let me look.\n<inv");
+          delta('oke name="bash"><parameter name="command">ls -la</param');
+          delta("eter></invoke>\nDone.");
+          proc.stdout.write(
+            '{"type":"result","subtype":"success","is_error":false,"result":"x","session_id":"sess-1"}\n',
+          );
+          proc.finish(0);
+        });
+        return child as unknown as ChildProcess;
+      },
+    });
+
+    const events: ModelStreamEvent[] = [];
+    for await (const event of provider.stream!(makeRequest([{ role: "user", content: "explain this repo" }]))) {
+      events.push(event);
+    }
+
+    const shown = events
+      .filter((event) => event.kind === "model.stream.delta")
+      .map((event) => event.content)
+      .join("");
+    expect(shown).not.toMatch(/<inv|<parameter|ls -la/u);
+    expect(shown).toContain("Let me look.");
+    expect(shown).toContain(
+      "The model asked to run `bash`, but the claude-code backend can't run tools, so nothing ran.",
+    );
+    expect(shown).toContain("Done.");
+    expect(events.find((event) => event.kind === "model.stream.completed")?.response?.content).toBe(
+      shown,
+    );
+    expect(records[0]!.args).toContain(`--append-system-prompt=${CLAUDE_CODE_NO_TOOLS_NOTE}`);
+  });
+
   it("streams text and thinking deltas, declares plan billing, strips env keys, and resumes session on turn 2", async () => {
     const records: FakeChildRecord[] = [];
     let turn = 0;
@@ -352,7 +416,7 @@ describe("createClaudeCodeChatProvider & resolveClaudeCodeChatBackend", () => {
       totalTokens: 15,
     });
 
-    expect(records[0]!.args).toContain("--append-system-prompt=Project instructions");
+    expect(records[0]!.args).toContain(`--append-system-prompt=Project instructions\n\n${CLAUDE_CODE_NO_TOOLS_NOTE}`);
     expect(records[0]!.args).toContain("--tools");
     expect(records[0]!.args).toContain("--strict-mcp-config");
     expect(records[0]!.args).toContain("--setting-sources");
@@ -374,7 +438,7 @@ describe("createClaudeCodeChatProvider & resolveClaudeCodeChatBackend", () => {
     expect(resp2.content).toBe("Turn 2");
     expect(records[1]!.args).toContain("--resume");
     expect(records[1]!.args).toContain("sess-abc");
-    expect(records[1]!.args).toContain("--append-system-prompt=Project instructions");
+    expect(records[1]!.args).toContain(`--append-system-prompt=Project instructions\n\n${CLAUDE_CODE_NO_TOOLS_NOTE}`);
     expect(records[1]!.stdinText).toBe("Second question");
 
     // Turn 3: conversation reset (e.g. /new) -> does NOT pass stale `--resume`.
@@ -480,7 +544,7 @@ describe("createClaudeCodeChatProvider & resolveClaudeCodeChatBackend", () => {
       ),
     );
     expect(records[3]!.args).not.toContain("--resume");
-    expect(records[3]!.args).toContain("--append-system-prompt=Sys B (changed)");
+    expect(records[3]!.args).toContain(`--append-system-prompt=Sys B (changed)\n\n${CLAUDE_CODE_NO_TOOLS_NOTE}`);
 
     // Failed resumed turn clears session so subsequent turn starts fresh instead of looping on dead session
     failNext = true;
@@ -547,7 +611,7 @@ describe("createClaudeCodeChatProvider & resolveClaudeCodeChatBackend", () => {
         { role: "user", content: "hi" },
       ]),
     );
-    expect(seenArgs[0]).toContain("--append-system-prompt=---\ntitle: AGENTS\n---");
+    expect(seenArgs[0]).toContain(`--append-system-prompt=---\ntitle: AGENTS\n---\n\n${CLAUDE_CODE_NO_TOOLS_NOTE}`);
 
     const bad = await resolveClaudeCodeChatBackend({
       model: "--dangerously-skip-permissions",
