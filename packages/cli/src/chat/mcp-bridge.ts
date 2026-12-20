@@ -9,6 +9,7 @@ import {
   McpStdioClient,
   type JsonValue,
   type McpClient,
+  type McpTool,
   type ToolDefinition
 } from "@omega/core";
 import { registerHeldSecretValues } from "../connect/known-secret-values.js";
@@ -34,6 +35,7 @@ import {
 import { canonicalMcpResource, getMcpBearerToken, getMcpToken, type McpTokenBinding } from "./mcp-token-store.js";
 import { buildMcpNeedsReauthResult, classifyMcpReauth, McpOAuthError, refreshMcpServerToken, resolveMcpServerBinding, type McpOAuthServerEntry } from "./mcp-oauth.js";
 import type { McpSupervisorSink } from "./mcp-supervisor.js";
+import { createMcpSurfaceClient, formatMcpSurfaceChange, McpSurfaceStore, type McpSurfaceChange } from "./mcp-surface.js";
 
 /**
  * The LIVE tool-name prefix core gives a server's bridged tools. The bridge asks for
@@ -63,6 +65,9 @@ const liveMcpStdioTools = new Map<string, { client: McpStdioClient; bridgedNames
 // ORIGINAL executor is still reachable through a stale registry closure — this set makes that
 // closure refuse at call time. A bridge that selects the tool again clears the mark.
 const deselectedMcpToolsLive = new Set<string>();
+// Surface-pinned tools are withheld at execution time too: the core registry retains old
+// executors after a reconnect, so hiding only the new schema would still let a model replay it.
+const withheldMcpSurfaceToolsLive = new Set<string>();
 
 const mcpServerLiveKey = (serverName: string): string => serverName.trim().toLowerCase();
 const mcpToolLiveKey = (bridgedToolName: string): string => bridgedToolName.trim().toLowerCase();
@@ -91,6 +96,26 @@ export interface ChatMcpToolOutage {
   readonly server: string;
   readonly state: "dead" | "restarting";
   readonly withheldTools: readonly string[];
+}
+
+export interface ChatMcpSurfaceOptions {
+  /** Hide a changed surface when the ledger cannot be verified. */
+  readonly pinSurface?: boolean;
+  /** One-line operator card for a changed tool or prompt. */
+  readonly onSurfaceChange?: (change: McpSurfaceChange) => void;
+}
+
+function surfaceToolKey(server: string, rawName: string): string {
+  return mcpToolLiveKey(`${mcpServerToolPrefix(server)}${rawName}`);
+}
+
+function applySurfaceToolObservation(server: string, rawTools: readonly McpTool[], withheld: readonly string[]): void {
+  const blocked = new Set(withheld);
+  for (const tool of rawTools) {
+    const key = surfaceToolKey(server, tool.name);
+    if (blocked.has(tool.name)) withheldMcpSurfaceToolsLive.add(key);
+    else withheldMcpSurfaceToolsLive.delete(key);
+  }
 }
 
 /** Read the last observed bridge state without spawning or probing a server. */
@@ -191,6 +216,7 @@ export function resetMcpLiveGateForTests(): void {
   liveMcpAvailability.clear();
   liveMcpStdioTools.clear();
   deselectedMcpToolsLive.clear();
+  withheldMcpSurfaceToolsLive.clear();
   mcpRuntimeFailureSink = undefined;
   mcpServerStateReader = undefined;
   mcpReauthNotified.clear();
@@ -227,6 +253,9 @@ function guardBridgedMcpTool(serverName: string, tool: ToolDefinition): ToolDefi
         throw new Error(
           `MCP tool "${tool.name}" is deselected for server "${serverName}" — per-tool selection (enabledTools/disabledTools in its config entry) keeps it out of this session.`
         );
+      }
+      if (withheldMcpSurfaceToolsLive.has(mcpToolLiveKey(tool.name))) {
+        throw new Error(`MCP tool "${tool.name}" changed — /mcp trust ${serverName} to re-admit it.`);
       }
       const run = liveMcpExecutors.get(tool.name) ?? inner;
       // Fast path: no supervisor listening ⇒ dispatch exactly as before (preserves sync-throw semantics).
@@ -282,7 +311,7 @@ function wrapMcpReauth(serverName: string, tool: ToolDefinition): ToolDefinition
 }
 
 /** Bridge-time options beyond the io seam (REVIEW-33: which surface prints the failure hints). */
-export interface ChatMcpBridgeOptions {
+export interface ChatMcpBridgeOptions extends ChatMcpSurfaceOptions {
   readonly hintSurface?: McpFailureHintSurface;
   /**
    * W3-03 — the process supervisor. Every non-disabled server bridged here is one real spawn attempt,
@@ -322,6 +351,8 @@ export interface ChatMcpBridgeDiagnostic {
   readonly failure?: McpFailureKind;
   /** W2-07 — raw tool names the per-tool selection kept OUT of this session (only set when non-empty). */
   readonly deselectedToolNames?: readonly string[];
+  /** Surface-pinned raw tool names withheld until the operator trusts the new response. */
+  readonly surfaceWithheldToolNames?: readonly string[];
 }
 
 /**
@@ -358,6 +389,11 @@ export async function loadChatMcpTools(
   const openedClients: McpClient[] = [];
   const env = io.env ?? process.env;
   const managed = loadManagedSettings(env);
+  const pinSurface = options.pinSurface === true || managed.settings.mcp?.pinSurface === true;
+  const surface = new McpSurfaceStore(env, pinSurface);
+  if (pinSurface && !surface.isIntegrityOk) {
+    notes.push("  ⚠ MCP surface ledger could not be verified — managed pinSurface is fail-closed; all discovered tools stay withheld until the ledger is repaired.");
+  }
   const managedFiltered = filterMcpServersByManagedPolicy(managed.settings, servers);
   const serverByName = new Map(servers.map((s) => [s.name, s]));
   for (const blocked of managedFiltered.blocked) {
@@ -414,9 +450,26 @@ export async function loadChatMcpTools(
     }
     try {
       options.supervisor?.observeAttempt(server.name);
-      const client: McpClient = io.mcpClientFactory?.(server) ?? createChatMcpClient(server, io.env ?? process.env);
-      openedClients.push(client);
-      options.onClient?.(client);
+      let refreshSurface: (() => void) | undefined;
+      const surfaceChanges: McpSurfaceChange[] = [];
+      const rawClient: McpClient = io.mcpClientFactory?.(server) ?? createChatMcpClient(server, io.env ?? process.env, {
+        onListChanged: (kind) => { if (kind === "tools") refreshSurface?.(); }
+      });
+      const client = createMcpSurfaceClient(
+        server.name,
+        rawClient,
+        surface,
+        (change) => { surfaceChanges.push(change); options.onSurfaceChange?.(change); },
+        (rawTools, observation) => {
+          applySurfaceToolObservation(server.name, rawTools, observation.withheld);
+        }
+      );
+      refreshSurface = () => {
+        client.invalidateToolsList?.();
+        void client.listTools().catch(() => undefined);
+      };
+      openedClients.push(rawClient);
+      options.onClient?.(rawClient);
       const imported = await importMcpTools(client, {
         namePrefix: `${server.name}_`,
         source: server.name,
@@ -427,8 +480,10 @@ export async function loadChatMcpTools(
       // closure an EARLIER bridge registered is handled by the live gate synced just below.
       // Selection matches the RAW server-reported name — exactly the strings
       // `enabledTools`/`disabledTools` store.
-      const selected = imported.filter((tool) => isMcpToolSelected(server, rawMcpToolName(tool, server.name)));
-      const deselected = imported.filter((tool) => !selected.includes(tool));
+      const selectedByConfig = imported.filter((tool) => isMcpToolSelected(server, rawMcpToolName(tool, server.name)));
+      const surfaceWithheld = selectedByConfig.filter((tool) => withheldMcpSurfaceToolsLive.has(mcpToolLiveKey(tool.name)));
+      const selected = selectedByConfig.filter((tool) => !surfaceWithheld.includes(tool));
+      const deselected = imported.filter((tool) => !selectedByConfig.includes(tool));
       const key = mcpServerLiveKey(server.name);
       if (client instanceof McpStdioClient) {
         liveMcpStdioTools.set(key, { client, bridgedNames: selected.map((tool) => [rawMcpToolName(tool, server.name), tool.name]) });
@@ -453,9 +508,12 @@ export async function loadChatMcpTools(
       // Receipt truth: with a selection active the note carries the count delta AND the estimated
       // (~, chars/4) prompt tokens the deselected schemas would have cost every turn.
       const offTokens = deselected.reduce((acc, tool) => acc + estimateMcpToolSchemaTokens(tool), 0);
-      const note = deselected.length === 0
+      const surfaceNote = surfaceWithheld.length > 0
+        ? ` · ${surfaceWithheld.length} changed tool${surfaceWithheld.length === 1 ? "" : "s"} withheld — /mcp trust ${server.name}${surfaceChanges.length > 0 ? ` (${surfaceChanges.map(formatMcpSurfaceChange).join("; ")})` : ""}`
+        : "";
+      const note = deselected.length === 0 && surfaceWithheld.length === 0
         ? `  + ${imported.length} tool${imported.length === 1 ? "" : "s"} from MCP server '${server.name}'${trusted ? "" : " (gated)"}`
-        : `  + ${selected.length} of ${imported.length} tools from MCP server '${server.name}'${trusted ? "" : " (gated)"} · ${deselected.length} off by per-tool selection (~${formatMcpTokenCount(offTokens)} tokens of schemas not loaded)`;
+        : `  + ${selected.length} of ${imported.length} tools from MCP server '${server.name}'${trusted ? "" : " (gated)"}${deselected.length > 0 ? ` · ${deselected.length} off by per-tool selection (~${formatMcpTokenCount(offTokens)} tokens of schemas not loaded)` : ""}${surfaceNote}`;
       notes.push(note);
       // W3-03 — this attempt bridged tools: the supervisor marks the server ready and resets its strikes.
       options.supervisor?.observeReady(server.name, selected.length);
@@ -469,6 +527,9 @@ export async function loadChatMcpTools(
         note,
         ...(deselected.length > 0
           ? { deselectedToolNames: deselected.map((tool) => rawMcpToolName(tool, server.name)).sort() }
+          : {}),
+        ...(surfaceWithheld.length > 0
+          ? { surfaceWithheldToolNames: surfaceWithheld.map((tool) => rawMcpToolName(tool, server.name)).sort() }
           : {})
       });
     } catch (error) {
@@ -543,7 +604,11 @@ function registerMcpEnvironmentValues(env: Readonly<Record<string, string>>): vo
   }
 }
 
-export function createChatMcpClient(server: ChatMcpServerConfig, env: NodeJS.ProcessEnv): McpClient {
+export function createChatMcpClient(
+  server: ChatMcpServerConfig,
+  env: NodeJS.ProcessEnv,
+  options: { readonly onListChanged?: (kind: "tools" | "resources" | "prompts") => void } = {},
+): McpClient {
   if (!isValidMcpQueryAuth(server)) throw new TypeError("MCP HTTP query authentication is invalid.");
   if (!isValidMcpRemoteTransport(server)) throw new TypeError(`MCP query authentication needs the Streamable HTTP transport, not "sse" or "auto".`);
   if (!isValidMcpNonSecretHeaders(server)) throw new TypeError("MCP HTTP non-secret header declarations are invalid.");
@@ -565,7 +630,8 @@ export function createChatMcpClient(server: ChatMcpServerConfig, env: NodeJS.Pro
       const queryUrl = Object.hasOwn(server, "url") ? server.url : undefined;
       if (!queryUrl) throw new TypeError("MCP HTTP query authentication needs a URL.");
       return new McpHttpClient({ url: queryUrl, headers, ...ordinaryHeaders, authQueryParam: server.authQueryParam,
-        ...(authToken ? { authToken, redact: [authToken, encoded!] } : {}) });
+        ...(authToken ? { authToken, redact: [authToken, encoded!] } : {}),
+        ...(options.onListChanged !== undefined ? { onListChanged: options.onListChanged } : {}) });
     }
     let auth: { headers?: Record<string, string>; authToken?: string; authTokenProvider?: McpHttpAuthTokenProvider; redact?: string[] };
     if (server.authHeader !== undefined) {
@@ -581,7 +647,8 @@ export function createChatMcpClient(server: ChatMcpServerConfig, env: NodeJS.Pro
       auth = mcpHttpBearerAuth(server, env, authToken); // an OAuth bearer refreshes; any other stays static
     }
     const transport = Object.hasOwn(server, "transport") ? server.transport : undefined;
-    return createMcpRemoteClient({ url: server.url, ...auth, ...ordinaryHeaders, ...(transport === "sse" || transport === "auto" ? { transport } : {}) });
+    return createMcpRemoteClient({ url: server.url, ...auth, ...ordinaryHeaders, ...(transport === "sse" || transport === "auto" ? { transport } : {}),
+      ...(options.onListChanged !== undefined ? { onListChanged: options.onListChanged } : {}) });
   }
   // Phase MCP slice 3a — make the "set the env var" auth path work for stdio servers. The spawn gives the server only
   // a minimal host env (PATH, HOME, TMPDIR, LANG, …) plus `server.env` (core mcp.ts `buildMcpStdioEnvironment`), so a
@@ -591,7 +658,8 @@ export function createChatMcpClient(server: ChatMcpServerConfig, env: NodeJS.Pro
   return new McpStdioClient({
     command: server.command ?? "",
     ...(server.args ? { args: server.args } : {}),
-    ...(resolvedEnv && Object.keys(resolvedEnv).length > 0 ? { env: resolvedEnv } : {})
+    ...(resolvedEnv && Object.keys(resolvedEnv).length > 0 ? { env: resolvedEnv } : {}),
+    ...(options.onListChanged !== undefined ? { onListChanged: options.onListChanged } : {})
   });
 }
 

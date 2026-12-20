@@ -53,6 +53,8 @@ export interface ManagedMcpPolicy {
   readonly denylist?: readonly string[];
   readonly allowedTransports?: readonly ("stdio" | "http" | "sse")[];
   readonly allowManagedOnly?: boolean;
+  /** Pin MCP tool/prompt surfaces and refuse discovery when the HMAC ledger is unavailable. */
+  readonly pinSurface?: boolean;
   readonly servers?: readonly ChatMcpServerConfig[];
 }
 
@@ -309,6 +311,7 @@ export function parseManagedSettingsObject(raw: unknown): {
       (t): t is "stdio" | "http" | "sse" => t === "stdio" || t === "http" || t === "sse",
     );
     const allowManagedOnly = readBool(rawMcp, "allowManagedOnly");
+    const pinSurface = readBool(rawMcp, "pinSurface");
     const rawServers = ownField(rawMcp, "servers");
     const servers = Array.isArray(rawServers)
       ? (rawServers.filter((s) => isPlainObject(s)) as unknown as ChatMcpServerConfig[])
@@ -318,6 +321,7 @@ export function parseManagedSettingsObject(raw: unknown): {
       ...(denylist !== undefined ? { denylist } : {}),
       ...(allowedTransports !== undefined ? { allowedTransports } : {}),
       ...(allowManagedOnly !== undefined ? { allowManagedOnly } : {}),
+      ...(pinSurface !== undefined ? { pinSurface } : {}),
       ...(servers !== undefined ? { servers } : {}),
     };
   }
@@ -533,18 +537,21 @@ function mergeManagedSettingsRestrictive(
     base.mcp?.allowedTransports !== undefined && extra.mcp?.allowedTransports !== undefined
       ? base.mcp.allowedTransports.filter((t) => extra.mcp!.allowedTransports!.includes(t))
       : (base.mcp?.allowedTransports ?? extra.mcp?.allowedTransports);
+  const mcpPinSurface = base.mcp?.pinSurface === true || extra.mcp?.pinSurface === true ? true : undefined;
   const mcpServers = base.mcp?.servers ?? extra.mcp?.servers;
   const mcp: ManagedMcpPolicy | undefined =
     mcpAllow !== undefined ||
     mcpDeny !== undefined ||
     mcpManagedOnly !== undefined ||
     mcpTransports !== undefined ||
+    mcpPinSurface !== undefined ||
     mcpServers !== undefined
       ? {
           ...(mcpAllow !== undefined ? { allowlist: mcpAllow } : {}),
           ...(mcpDeny !== undefined ? { denylist: mcpDeny } : {}),
           ...(mcpTransports !== undefined ? { allowedTransports: mcpTransports } : {}),
           ...(mcpManagedOnly !== undefined ? { allowManagedOnly: mcpManagedOnly } : {}),
+          ...(mcpPinSurface !== undefined ? { pinSurface: mcpPinSurface } : {}),
           ...(mcpServers !== undefined ? { servers: mcpServers } : {}),
         }
       : undefined;

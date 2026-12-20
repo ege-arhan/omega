@@ -4274,6 +4274,17 @@ export function ChatApp({ controller, initialStatus, theme: themeProp = defaultT
         const res = controller.addMcpServer(parsed.entry);
         dispatch({ type: "system", text: safeTuiText(res.note ?? (res.ok ? "MCP server added." : "could not add MCP server.")) });
       },
+      mcpTrust: (target) => {
+        dispatch({ type: "localEcho", text: `/mcp trust ${target}` });
+        if (controller.trustMcpSurface === undefined) {
+          dispatch({ type: "system", text: "trusting MCP surfaces isn't available yet (still starting up)." });
+          return;
+        }
+        dispatch({ type: "system", text: `checking the changed MCP surface for "${target}"…` });
+        void controller.trustMcpSurface(target)
+          .then((res) => { dispatch({ type: "system", text: safeTuiText(res.note) }); })
+          .catch(() => { dispatch({ type: "system", text: safeTuiError("TUI-MCP-007", "MCP surface trust") }); });
+      },
       mcpReconnect: (target) => {
         // MCP.4 — `/mcp reconnect [name]`: a REAL in-session re-bridge via the controller (no restart). Async
         // because it connects to the server + imports tools; echo the command, show a pending line, then the note.
