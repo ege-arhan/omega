@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ModelPicker, filterModelRows } from "./ModelPicker.js";
+import { ModelPicker, filterModelRows, filterProviderRows } from "./ModelPicker.js";
 import { defaultTuiTheme } from "../theme.js";
 import { createTrackedInkRenderer } from "../ink-test-renderer.test-helper.js";
 import { CUSTOM_MODEL_ENTRY } from "../model-catalog.js";
@@ -29,6 +29,51 @@ describe("filterModelRows", () => {
   it("matches a case-insensitive substring of the id and always keeps the custom-id row", () => {
     expect(filterModelRows(rows, "GEMINI").map((r) => r.id)).toEqual(["google/gemini-3-pro", CUSTOM_MODEL_ENTRY]);
     expect(filterModelRows(rows, "nothing-matches").map((r) => r.id)).toEqual([CUSTOM_MODEL_ENTRY]);
+  });
+});
+
+describe("filterProviderRows", () => {
+  const rows: readonly TuiModelOption[] = [
+    { vendor: "anthropic", label: "Anthropic", defaultModel: "claude-opus-4-8", configured: true },
+    { vendor: "openai", label: "OpenAI", defaultModel: "gpt-5.5", configured: true },
+    { vendor: "google", label: "Google Vertex", defaultModel: "gemini-3-pro", configured: false }
+  ];
+
+  it("matches provider labels, ids, and default models case-insensitively", () => {
+    expect(filterProviderRows(rows, "vertex").map((row) => row.vendor)).toEqual(["google"]);
+    expect(filterProviderRows(rows, "GPT").map((row) => row.vendor)).toEqual(["openai"]);
+    expect(filterProviderRows(rows, "  ").map((row) => row.vendor)).toEqual(["anthropic", "openai", "google"]);
+  });
+});
+
+describe("ModelPicker provider-list filter", () => {
+  it("filters providers, keeps numbering sequential, clears with Ctrl-U, and ignores bracketed paste markers", async () => {
+    const onSelectModel = vi.fn();
+    const { stdin, lastFrame } = render(
+      <ModelPicker theme={defaultTuiTheme} options={[
+        { vendor: "anthropic", label: "Anthropic", defaultModel: "claude-opus-4-8", configured: true },
+        { vendor: "openai", label: "OpenAI", defaultModel: "gpt-5.5", configured: true },
+        { vendor: "google", label: "Google", defaultModel: "gemini-3-pro", configured: true }
+      ]} onSelect={() => {}} onSelectModel={onSelectModel} onLogin={() => {}} />
+    );
+    stdin.write("/");
+    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("filter: ▏"));
+    stdin.write("[200~open[201~");
+    await vi.waitFor(() => {
+      const frame = lastFrame() ?? "";
+      expect(frame).toContain("filter: open▏");
+      expect(frame).toContain("1. OpenAI");
+      expect(frame).not.toContain("2. Anthropic");
+      expect(frame).not.toContain("2. Google");
+      expect(frame).toContain("2. + connect another provider");
+    });
+    stdin.write("\u0015"); // Ctrl-U
+    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("filter: ▏"));
+    stdin.write("gpt");
+    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("1. OpenAI"));
+    stdin.write("\r");
+    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("OpenAI — pick a model"));
+    expect(onSelectModel).not.toHaveBeenCalled();
   });
 });
 

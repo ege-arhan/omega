@@ -233,7 +233,7 @@ const HIGHLIGHTED = /▸ +(?:[●○] +)?(\d+)\. /u;
 /** The highlighted row's number when the picker is drawn whole on `screen` (header, login row, key line, one `▸`). */
 function highlightedRow(screen: string): number | undefined {
   const pointers = screen.split("\n").filter((line) => HIGHLIGHTED.test(line));
-  const whole = ["select model", "＋ connect", "esc cancel"].every((part) => screen.includes(part));
+  const whole = ["select model", "+ connect", "esc cancel"].every((part) => screen.includes(part));
   return whole && pointers.length === 1 ? Number(HIGHLIGHTED.exec(pointers[0]!)![1]) : undefined;
 }
 
@@ -454,14 +454,14 @@ describe.skipIf(process.platform === "win32")("ModelPicker fits the terminal", (
       // after a fixed pause: under load a pause can end before the key is drawn.
       const selected = (screen: string): number => {
         expect(screen).toContain("select model");
-        expect(screen).toMatch(/＋ connect (?:a|another) provider/u);
+        expect(screen).toMatch(/\+ connect (?:a|another) provider/u);
         expect(screen).toContain("esc cancel");
         const pointers = screen.split("\n").filter((line) => HIGHLIGHTED.test(line));
         expect(pointers, screen).toHaveLength(1);
         return Number(HIGHLIGHTED.exec(pointers[0]!)![1]);
       };
       const initial = await session.untilScreen((screen) => highlightedRow(screen) !== undefined, "the picker drawn whole");
-      const login = Number(/(\d+)\. ＋ connect/.exec(initial)![1]);
+      const login = Number(/(\d+)\. \+ connect/.exec(initial)![1]);
       expect(login).toBeGreaterThan(30);
       expect(selected(initial)).toBe(1);
       if (rows === 60) {

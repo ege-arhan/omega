@@ -233,7 +233,7 @@ describe("no live frame reaches the terminal height (X01: ROB-04, FR-09, LOOP-01
       await press(harness, "\r");
       // 35 providers are taller than every size here: the frame keeps its BOTTOM, so the picker's last row,
       // its key line and the status bar are on screen (its first rows are what is not painted).
-      await vi.waitFor(() => expect(viewport(harness.terminal), "the picker is open").toContain("＋ connect another provider"), { timeout: 5_000 });
+      await vi.waitFor(() => expect(viewport(harness.terminal), "the picker is open").toContain("+ connect another provider"), { timeout: 5_000 });
       await pause(150);
       const picker = viewport(harness.terminal);
       expect(picker, "the picker's key line was cut").toContain("esc cancel");

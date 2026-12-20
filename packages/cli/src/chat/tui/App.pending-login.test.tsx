@@ -373,7 +373,7 @@ describe("finding where to connect a model", () => {
     );
     await vi.waitFor(() => expect(lastFrame() ?? "").toContain("type a task"));
     await submitSlashLine(stdin, lastFrame, "/model");
-    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("3. ＋ connect another provider"));
+    await vi.waitFor(() => expect(lastFrame() ?? "").toContain("3. + connect another provider"));
     await settle();
     stdin.write("3");
     await vi.waitFor(() => expect(lastFrame() ?? "").toContain("log in / add a provider"));

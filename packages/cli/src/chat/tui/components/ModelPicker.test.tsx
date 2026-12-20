@@ -131,13 +131,13 @@ describe("ModelPicker (render + keystrokes)", () => {
     await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith("openai"));
   });
 
-  it("shows a '＋ connect another provider' row and selecting it calls onLogin (Phase AUTH c)", async () => {
+  it("shows a '+ connect another provider' row and selecting it calls onLogin (Phase AUTH c)", async () => {
     const onLogin = vi.fn();
     const onSelect = vi.fn();
     const { lastFrame, stdin } = render(
       <ModelPicker theme={defaultTuiTheme} options={options} onSelect={onSelect} onLogin={onLogin} />
     );
-    expect(lastFrame() ?? "").toContain("4. ＋ connect another provider");
+    expect(lastFrame() ?? "").toContain("4. + connect another provider");
     // 3 vendors → the login row is the 4th; quick-pick "4" selects it.
     stdin.write("4");
     await vi.waitFor(() => expect(onLogin).toHaveBeenCalled());
@@ -147,7 +147,7 @@ describe("ModelPicker (render + keystrokes)", () => {
   it("does NOT show the login row when onLogin is absent", () => {
     const { lastFrame } = render(<ModelPicker theme={defaultTuiTheme} options={options} onSelect={() => {}} />);
     expect(lastFrame() ?? "").not.toContain("connect another provider");
-    expect(lastFrame() ?? "").not.toContain("＋");
+    expect(lastFrame() ?? "").not.toContain("+");
   });
 
   it("with no provider connected yet the row reads 'connect a provider'", () => {
@@ -156,7 +156,7 @@ describe("ModelPicker (render + keystrokes)", () => {
     expect(connectProviderRowLabel([...none, { vendor: "echo", label: "echo", defaultModel: "echo", configured: true, via: "local" }])).toBe("connect a provider");
     expect(connectProviderRowLabel(options)).toBe("connect another provider");
     const { lastFrame } = render(<ModelPicker theme={defaultTuiTheme} options={none} onSelect={() => {}} onLogin={() => {}} />);
-    expect(lastFrame() ?? "").toContain("4. ＋ connect a provider");
+    expect(lastFrame() ?? "").toContain("4. + connect a provider");
   });
 });
 
@@ -469,7 +469,7 @@ describe("ModelPicker — refresh model list row and new-model marks", () => {
     );
     const frame = lastFrame() ?? "";
     expect(frame).toContain("4. ↻ refresh model list");
-    expect(frame).toContain("5. ＋ connect another provider");
+    expect(frame).toContain("5. + connect another provider");
     stdin.write("4"); // 3 vendors → the refresh row is the 4th
     await vi.waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(lastFrame() ?? "").toContain("refreshing the model list…"));
@@ -485,7 +485,7 @@ describe("ModelPicker — refresh model list row and new-model marks", () => {
   it("does NOT show the refresh row when onRefresh is absent", () => {
     const { lastFrame } = render(<ModelPicker theme={defaultTuiTheme} options={options} onSelect={() => {}} onLogin={() => {}} />);
     expect(lastFrame() ?? "").not.toContain("refresh model list");
-    expect(lastFrame() ?? "").toContain("4. ＋ connect another provider");
+    expect(lastFrame() ?? "").toContain("4. + connect another provider");
   });
 
   it("marks a model a refresh added as new, and says 'price unknown' when no rate is known", async () => {
