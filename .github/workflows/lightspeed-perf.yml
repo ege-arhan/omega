@@ -1,0 +1,145 @@
+name: Lightspeed perf
+
+# The lightspeed measurements (bench/lightspeed/README.md): every script in bench/lightspeed runs once on
+# this change and once on its merge base, each in a fresh child process with no model provider and no
+# secret, and compare.mjs writes both side by side into the job summary. Counters are meant to be
+# deterministic (not yet confirmed) and info values are noisy; a changed value never fails this job, and no speed claim is made from it. The job
+# fails when a measurement script fails on this change or reports that it measured nothing
+# (run-all.mjs --verify), or when either tree cannot be installed or built. A pull request runs it only when
+# the measurement code changes; a product change is measured by dispatching it on that branch. It is not a
+# required check.
+on:
+  pull_request:
+    paths:
+      - "bench/lightspeed/**"
+      # fanout-cpu.mjs imports buildWorkflow and createStubProvider from bench/fan-out-overhead.
+      - "bench/fan-out-overhead/**"
+      - ".github/workflows/lightspeed-perf.yml"
+      # Product changes are measured by dispatching this workflow on their branch, so it never runs (or goes
+      # red) on unrelated pull requests.
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Compare against this ref (default: the merge base with main, or HEAD^ when that is HEAD)"
+        required: false
+        default: ""
+
+concurrency:
+  group: omega-lightspeed-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {} # the workflow-level token has no scope; each job names its own (.github/workflow-policy.json)
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 150
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history: the base worktree is the merge base with the base branch
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.12.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22 >=22.15.0"
+          cache: pnpm
+
+      # startup-syscalls.mjs counts system calls with strace.
+      - name: Install strace
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y strace
+
+      # The pure helpers import no workspace package, so they are tested before the install.
+      - name: Test the lightspeed helpers
+        run: node --test bench/lightspeed/*.test.mjs
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        env:
+          # tsc of packages/cli exceeds Node's default heap (~2 GB) and dies with "JavaScript heap out of memory".
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: pnpm -r --sort build
+
+      - name: Measure HEAD
+        run: |
+          mkdir -p "$RUNNER_TEMP/lightspeed"
+          node bench/lightspeed/run-all.mjs --out "$RUNNER_TEMP/lightspeed/head.json"
+
+      # The merge base has no bench/lightspeed of its own yet, so HEAD's copy measures both trees, and
+      # both run the same measurement code. A pull request compares with its merge base with the base
+      # branch. A manual run compares with the `base` input when given, else with the merge base with
+      # main; when that is HEAD itself (a run on main), it compares with HEAD^ instead.
+      - name: Check out the merge base in a worktree
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          DISPATCH_BASE: ${{ github.event.inputs.base }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          if [ -n "$DISPATCH_BASE" ]; then
+            case "$DISPATCH_BASE" in
+              -*) echo "the base input must name a ref, not an option" >&2; exit 1 ;;
+            esac
+            if base="$(git rev-parse --verify --quiet "$DISPATCH_BASE^{commit}")"; then
+              :
+            elif base="$(git rev-parse --verify --quiet "origin/$DISPATCH_BASE^{commit}")"; then
+              :
+            else
+              echo "the base input $DISPATCH_BASE names no commit here" >&2
+              exit 1
+            fi
+          else
+            base="$(git merge-base "origin/${BASE_REF:-main}" HEAD)"
+          fi
+          if [ "$base" = "$head" ]; then
+            base="$(git rev-parse HEAD^)"
+          fi
+          echo "base $base, HEAD $head"
+          git worktree add --detach "$RUNNER_TEMP/lightspeed-base" "$base"
+          rm -rf "$RUNNER_TEMP/lightspeed-base/bench/lightspeed"
+          mkdir -p "$RUNNER_TEMP/lightspeed-base/bench"
+          cp -R bench/lightspeed "$RUNNER_TEMP/lightspeed-base/bench/lightspeed"
+
+      - name: Install and build the merge base
+        env:
+          # tsc of packages/cli exceeds Node's default heap (~2 GB) and dies with "JavaScript heap out of memory".
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          cd "$RUNNER_TEMP/lightspeed-base"
+          pnpm install --frozen-lockfile
+          pnpm -r --sort build
+
+      # The copy inside the worktree resolves @omega/* from the merge base's own node_modules.
+      - name: Measure the merge base
+        run: node "$RUNNER_TEMP/lightspeed-base/bench/lightspeed/run-all.mjs" --out "$RUNNER_TEMP/lightspeed/base.json"
+
+      - name: Compare the merge base and HEAD
+        run: |
+          node bench/lightspeed/compare.mjs --base "$RUNNER_TEMP/lightspeed/base.json" --head "$RUNNER_TEMP/lightspeed/head.json" --out "$RUNNER_TEMP/lightspeed/compare.md"
+          cat "$RUNNER_TEMP/lightspeed/compare.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # A script that fails on this change, or whose result shows it measured nothing (a scenario with
+      # Measured 0, startup-syscalls without strace or syscall counters on Linux, a command that did not
+      # exit 0), fails the job; one that fails only on the merge base is listed in the summary and does not.
+      - name: Every measurement ran on HEAD
+        run: node bench/lightspeed/run-all.mjs --verify "$RUNNER_TEMP/lightspeed/head.json"
+
+      - name: Keep the measurements of this run
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lightspeed-perf
+          path: ${{ runner.temp }}/lightspeed/
+          if-no-files-found: warn
+          retention-days: 30
