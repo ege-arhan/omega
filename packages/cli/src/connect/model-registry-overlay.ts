@@ -89,6 +89,8 @@ export interface CompactionSettings {
   readonly strategy?: CompactionStrategy;
   /** Turns kept as written by a fold (`keep-recent`; also honoured by the other strategies when set). */
   readonly keepRecentTurns?: number;
+  /** Optional model id used only for the summary call; the active answer model is unchanged. */
+  readonly fastModel?: string;
 }
 
 /** The effective compaction settings for one model, with where they came from. */
@@ -98,6 +100,8 @@ export interface ResolvedCompactionSettings {
   readonly strategy: CompactionStrategy;
   /** Undefined: bare `/compact` keeps its default split (the last 4 messages). */
   readonly keepRecentTurns?: number;
+  /** Optional model id used only for the summary call; the active answer model is unchanged. */
+  readonly fastModel?: string;
   readonly source: "default" | "overlay" | "model";
 }
 
@@ -254,7 +258,7 @@ function validateCompaction(
   }
   unknownKeys(
     raw,
-    ["autoCompactPercent", "forecastPercent", "strategy", "keepRecentTurns"],
+    ["autoCompactPercent", "forecastPercent", "strategy", "keepRecentTurns", "fastModel"],
     at,
     errors,
   );
@@ -294,6 +298,12 @@ function validateCompaction(
     if (typeof keep !== "number" || !Number.isSafeInteger(keep) || keep < 0 || keep > 1000) {
       errors.push(`${at}.keepRecentTurns: must be a whole number from 0 to 1000`);
     } else out.keepRecentTurns = keep;
+  }
+  const fastModel = own(raw, "fastModel");
+  if (fastModel !== undefined) {
+    if (typeof fastModel !== "string" || fastModel.trim().length === 0 || fastModel.length > 200 || /[\\s\\u0000-\\u001f\\u007f]/u.test(fastModel)) {
+      errors.push(`${at}.fastModel: must be a non-empty model id without whitespace`);
+    } else out.fastModel = fastModel;
   }
   return out;
 }
@@ -1257,6 +1267,7 @@ export function effectiveCompactionSettings(
     forecastPercent: forecast,
     strategy,
     ...(keep !== undefined ? { keepRecentTurns: keep } : {}),
+    ...(merged.fastModel !== undefined ? { fastModel: merged.fastModel } : {}),
     source,
   };
 }
