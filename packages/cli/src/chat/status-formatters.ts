@@ -10,6 +10,7 @@ import { formatSocietyLaneTreeLine, type SocietyLaneTreeSummary } from "./societ
 import type { CognitionClassification } from "../chat-cognition-header.js";
 import type { SentinelStatus } from "../chat-sentinel.js";
 import type { ChatConfig, ChatMcpServerConfig } from "./config.js";
+import type { ConfigKeyProvenance } from "./config-forensics.js";
 import { mcpServerToolPrefix, type ChatMcpBridgeDiagnostic, type ChatMcpToolOutage } from "./mcp-bridge.js";
 import { computeMcpSmartRoutingPlan, type McpSmartRoutingPlan } from "./mcp-tool-selection.js";
 import { formatLivingMemoryStatusLine, type LivingMemoryTelemetry } from "./living-memory-bridge.js";
@@ -2153,6 +2154,13 @@ export interface ChatConfigStatusInput {
   readonly workflow?: ChatWorkflowCockpitSummary;
   /** The model registry overlay's view for the active model (context window, compaction, files). */
   readonly modelRegistry?: ChatModelRegistryConfigView;
+  /** Per-key provenance rendered as a source badge in human config output and exposed in JSON. */
+  readonly provenance?: readonly ConfigKeyProvenance[];
+}
+
+function configSourceBadge(input: ChatConfigStatusInput, key: string): string {
+  const entry = input.provenance?.find((candidate) => candidate.key === key);
+  return entry === undefined ? "" : ` [source: ${entry.winner}]`;
 }
 
 export function formatConfigStatus(input: ChatConfigStatusInput): string {
@@ -2196,35 +2204,36 @@ export function formatConfigStatus(input: ChatConfigStatusInput): string {
       config: {
         effective,
         configured,
+        ...(input.provenance !== undefined ? { provenance: input.provenance } : {}),
         ...(input.workflow !== undefined ? { workflow: input.workflow } : {})
       }
     })}\n`;
   }
   const configuredLines = [
-    input.config.backend !== undefined ? `    config backend     : ${input.config.backend}` : undefined,
-    input.config.model !== undefined ? `    config model       : ${input.config.model}` : undefined,
-    input.config.maxRetries !== undefined ? `    config retries     : ${input.config.maxRetries}` : undefined,
-    input.config.plain !== undefined ? `    config plain       : ${input.config.plain ? "on" : "off"}` : undefined,
-    input.config.learning !== undefined ? `    config learning    : ${input.config.learning ? "on" : "off"}` : undefined,
-    input.config.preactionDeny !== undefined ? `    config safety      : preaction-deny=${input.config.preactionDeny ? "on" : "off"}` : undefined,
-    input.config.tokenBudget !== undefined ? `    config token budget: ${input.config.tokenBudget}` : undefined,
-    input.config.costBudgetUsd !== undefined ? `    config USD budget  : ${input.config.costBudgetUsd}` : undefined,
-    input.config.terminalPreferences !== undefined ? `    config terminal    : ${formatTerminalPreferencesOneLine(input.config.terminalPreferences)}` : undefined,
+    input.config.backend !== undefined ? `    config backend     : ${input.config.backend}${configSourceBadge(input, "backend")}` : undefined,
+    input.config.model !== undefined ? `    config model       : ${input.config.model}${configSourceBadge(input, "model")}` : undefined,
+    input.config.maxRetries !== undefined ? `    config retries     : ${input.config.maxRetries}${configSourceBadge(input, "maxRetries")}` : undefined,
+    input.config.plain !== undefined ? `    config plain       : ${input.config.plain ? "on" : "off"}${configSourceBadge(input, "plain")}` : undefined,
+    input.config.learning !== undefined ? `    config learning    : ${input.config.learning ? "on" : "off"}${configSourceBadge(input, "learning")}` : undefined,
+    input.config.preactionDeny !== undefined ? `    config safety      : preaction-deny=${input.config.preactionDeny ? "on" : "off"}${configSourceBadge(input, "preactionDeny")}` : undefined,
+    input.config.tokenBudget !== undefined ? `    config token budget: ${input.config.tokenBudget}${configSourceBadge(input, "tokenBudget")}` : undefined,
+    input.config.costBudgetUsd !== undefined ? `    config USD budget  : ${input.config.costBudgetUsd}${configSourceBadge(input, "costBudgetUsd")}` : undefined,
+    input.config.terminalPreferences !== undefined ? `    config terminal    : ${formatTerminalPreferencesOneLine(input.config.terminalPreferences)}${configSourceBadge(input, "theme")}` : undefined,
     input.config.setup?.completedAt !== undefined ? `    config setup       : completed ${input.config.setup.completedAt}` : undefined,
     input.mcpServerCount > 0 ? `    config MCP servers : ${input.mcpServerCount}` : undefined
   ].filter((line): line is string => line !== undefined);
   return [
     "",
     "  config:",
-    `    model/provider     : ${input.model} / ${input.providerId}`,
-    `    backend            : ${input.backend}`,
+    `    model/provider     : ${input.model} / ${input.providerId}${configSourceBadge(input, "model")}`,
+    `    backend            : ${input.backend}${configSourceBadge(input, "backend")}`,
     `    project/workspace  : ${input.projectId} / ${input.workspaceRoot}`,
-    `    render/retry       : ${input.rich ? "rich" : "plain"} / maxRetries=${input.maxRetries}`,
-    `    memory/learning    : project memory on / learning=${input.learningEnabled ? "on" : "off"}`,
-    `    operator           : ${formatOperatorOneLine(input.operator)}`,
+    `    render/retry       : ${input.rich ? "rich" : "plain"} / maxRetries=${input.maxRetries}${configSourceBadge(input, "maxRetries")}`,
+    `    memory/learning    : project memory on / learning=${input.learningEnabled ? "on" : "off"}${configSourceBadge(input, "learning")}`,
+    `    operator           : ${formatOperatorOneLine(input.operator)}${configSourceBadge(input, "permissionMode")}`,
     `    MCP                : ${input.mcpServerCount} server(s), ${input.mcpToolCount} bridged tool(s)`,
     ...(input.workflow !== undefined ? [`    workflow           : ${formatWorkflowCockpitSummary(input.workflow)}`] : []),
-    `    safety             : preaction-deny=${input.preactionDeny ? "on" : "off"} · secrets never read from config`,
+    `    safety             : preaction-deny=${input.preactionDeny ? "on" : "off"}${configSourceBadge(input, "preactionDeny")} · secrets never read from config`,
     input.sentinelTokenBudget !== undefined || input.sentinelCostBudgetUsd !== undefined
       ? `    budgets            : ${input.sentinelTokenBudget !== undefined ? `${input.sentinelTokenBudget} tokens` : "no token budget"} · ${input.sentinelCostBudgetUsd !== undefined ? `$${input.sentinelCostBudgetUsd}` : "no USD budget"}`
       : "    budgets            : none configured",

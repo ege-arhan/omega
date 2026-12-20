@@ -46,8 +46,12 @@ import {
 import { CURRENT_CONFIG_VERSION, readConfigVersion } from "./config-migrations.js";
 import {
   computeConfigForensics,
+  configKeyValue,
+  formatConfigWhy,
   formatDebugConfig,
-  loadConfigHistory
+  loadConfigHistory,
+  type ConfigKeyLayer,
+  type ConfigKeyProvenance
 } from "./config-forensics.js";
 import type { ChatCommandIo } from "./types.js";
 import { writeOut } from "./utils.js";
@@ -65,6 +69,8 @@ export interface ConfigSafetySlashCommandInput {
   readonly operatorState?: ChatOperatorState;
   readonly rich?: boolean;
   readonly getLastWorkflowReceipt?: () => ChatWorkflowTurnReceipt | undefined;
+  /** Original launch arguments, used only to name flag sources in `/config why`. */
+  readonly launchArgs?: readonly string[];
   /** The model the session is on, so `effort=` and `fast=` land exactly what `/effort` and `/fast` would. */
   readonly getEffortRoute?: () => ChatEffortRoute | undefined;
 }
@@ -86,6 +92,10 @@ export function createConfigSafetySlashCommands<Ctx>(
       }
       if (parsed.mode === "help") {
         writeOut(input.io, formatConfigHelp(name, parsed.json));
+        return;
+      }
+      if (parsed.mode === "why") {
+        writeOut(input.io, formatConfigWhy(buildConfigProvenance(input), parsed.key, parsed.json));
         return;
       }
       if (parsed.mode === "set") {
@@ -116,6 +126,7 @@ export function createConfigSafetySlashCommands<Ctx>(
       writeOut(input.io, formatConfigStatus({
         ...input.buildConfigStatus(),
         json: parsed.json,
+        provenance: buildConfigProvenance(input),
         ...configSafetyWorkflowCockpit(input)
       }));
     }
@@ -208,10 +219,7 @@ function collectConfigEnv(env: NodeJS.ProcessEnv): Record<string, string> {
  * clamps, treats the running effective values (which already reflect launch flags/env) as the top
  * layer, and joins the recorded change history. No model turn, no writes, no secret reads.
  */
-function renderDebugConfigForensics(
-  input: Pick<ConfigSafetySlashCommandInput, "io" | "buildConfigStatus" | "getLastWorkflowReceipt">,
-  json: boolean
-): string {
+function buildConfigProvenance(input: Pick<ConfigSafetySlashCommandInput, "io" | "buildConfigStatus" | "launchArgs">): readonly ConfigKeyProvenance[] {
   const status = input.buildConfigStatus();
   const env = input.io.env ?? process.env;
   const workspaceRoot = status.workspaceRoot;
@@ -226,24 +234,124 @@ function renderDebugConfigForensics(
       .filter((diagnostic) => diagnostic.code === "safety-floor" && diagnostic.path !== undefined)
       .map((diagnostic) => diagnostic.path as string)
   );
+  const operator = status.operator;
   const effective: Record<string, unknown> = {
     model: status.model,
     backend: status.backend,
     maxRetries: status.maxRetries,
+    plain: status.config.plain,
     learning: status.learningEnabled,
+    memoryBlocks: status.config.memoryBlocks,
+    verifyGate: status.config.verifyGate,
+    verifyMode: status.config.verifyMode,
+    mcpDeferLoading: status.config.mcpDeferLoading,
+    telemetry: status.config.telemetry,
+    societyAuto: status.config.societyAuto,
     preactionDeny: status.preactionDeny,
-    ...(status.sentinelTokenBudget !== undefined ? { tokenBudget: status.sentinelTokenBudget } : {}),
-    ...(status.sentinelCostBudgetUsd !== undefined ? { costBudgetUsd: status.sentinelCostBudgetUsd } : {})
+    tokenBudget: status.sentinelTokenBudget ?? status.config.tokenBudget,
+    costBudgetUsd: status.sentinelCostBudgetUsd ?? status.config.costBudgetUsd,
+    thinking: operator.effort,
+    permissionMode: operator.permissionMode,
+    theme: operator.theme,
+    statusline: operator.statusline,
+    keymap: operator.keymap,
+    vim: operator.vimMode,
+    verbose: operator.verboseMode,
+    raw: operator.rawMode,
+    fast: operator.fastMode,
+    effort: operator.effort,
+    personality: operator.personality,
+    style: operator.outputStyle,
+    title: operator.title,
+    goal: operator.goal,
+    "instructions.maxFileChars": status.config.instructions?.maxFileChars,
+    "instructions.maxTotalChars": status.config.instructions?.maxTotalChars
   };
-  const historySnapshot = loadConfigHistory(workspaceRoot);
-  const provenance = computeConfigForensics({
+  const effectiveSources: Record<string, ConfigKeyLayer | readonly ConfigKeyLayer[]> = {};
+  const args = input.launchArgs ?? [];
+  const flagValue = (flag: string): string | undefined => {
+    const index = args.indexOf(flag);
+    return index >= 0 ? args[index + 1] : undefined;
+  };
+  const runtimeSources = (key: string): readonly ConfigKeyLayer[] => {
+    const layers: ConfigKeyLayer[] = [];
+    const addEnv = (name: string): void => {
+      const envValue = env[name];
+      if (envValue !== undefined && envValue !== "") layers.push({ layer: "flags/env", value: envValue, source: name });
+    };
+    const addFlag = (flag: string): void => {
+      const flagValueForKey = flagValue(flag);
+      if (flagValueForKey !== undefined) layers.push({ layer: "flags/env", value: flagValueForKey, source: flag });
+    };
+    if (key === "model") {
+      addEnv("OMEGA_MODEL");
+      addFlag("--model");
+    } else if (key === "backend") {
+      addEnv("OMEGA_CHAT_LIVE");
+      addFlag("--backend");
+    } else if (key === "maxRetries") {
+      addFlag("--max-retries");
+    } else if (key === "tokenBudget") {
+      addFlag("--token-budget");
+    } else if (key === "costBudgetUsd") {
+      addEnv("OMEGA_CHAT_COST_BUDGET_USD");
+      addEnv("OMEGA_COST_BUDGET_USD");
+    } else if (key === "thinking" || key === "effort") {
+      addEnv("OMEGA_MODEL_EFFORT");
+      addFlag("--effort");
+    }
+    return layers;
+  };
+  const defaults: Readonly<Record<string, unknown>> = {
+    theme: "auto", statusline: true, keymap: "default", vim: false, verbose: false, raw: false,
+    fast: false, effort: "medium", thinking: "medium", permissionMode: "default",
+    personality: "default", style: "default", title: undefined, goal: undefined
+  };
+  const sessionKeys = new Set(["theme", "statusline", "keymap", "vim", "verbose", "raw", "fast", "effort", "thinking", "permissionMode", "personality", "style", "title", "goal"]);
+  for (const [key, value] of Object.entries(effective)) {
+    if (value === undefined) continue;
+    const configured = configKeyValue(status.config, key);
+    if (sessionKeys.has(key)) {
+      if (value !== defaults[key] && value !== configured) {
+        effectiveSources[key] = { layer: "session", value: String(value), source: `/${key === "effort" ? "effort" : "config"}` };
+      }
+      continue;
+    }
+    if (value !== configured) {
+      const sources = runtimeSources(key);
+      if (sources.length > 0) {
+        effectiveSources[key] = sources;
+      } else if (configured !== undefined) {
+        effectiveSources[key] = { layer: "flags/env", value: String(value), source: "runtime override" };
+      }
+    }
+  }
+  const history = loadConfigHistory(workspaceRoot);
+  return computeConfigForensics({
     user,
     project,
     merged: merged.config,
     floorKeys,
     effective,
-    history: historySnapshot.entries
+    effectiveSources,
+    userSource: userConfigPath,
+    projectSource: projectConfigPath,
+    history: history.entries
   });
+}
+
+function renderDebugConfigForensics(
+  input: Pick<ConfigSafetySlashCommandInput, "io" | "buildConfigStatus" | "getLastWorkflowReceipt">,
+  json: boolean
+): string {
+  const status = input.buildConfigStatus();
+  const env = input.io.env ?? process.env;
+  const workspaceRoot = status.workspaceRoot;
+  const userConfigPath = userChatConfigPath(env);
+  const projectConfigPath = projectChatConfigPath(workspaceRoot);
+  const projectRaw = readJsonFileSafely(projectConfigPath);
+  const historySnapshot = loadConfigHistory(workspaceRoot);
+  const provenance = buildConfigProvenance(input);
   const projectTarget = projectRaw !== undefined && !Array.isArray(projectRaw)
     && projectRaw.chat !== null && typeof projectRaw.chat === "object" && !Array.isArray(projectRaw.chat)
     ? (projectRaw.chat as Record<string, unknown>)
@@ -299,6 +407,7 @@ interface ConfigAssignment {
 
 type ParsedConfigArgs =
   | { readonly ok: true; readonly json: boolean; readonly mode: "status" | "help" }
+  | { readonly ok: true; readonly json: boolean; readonly mode: "why"; readonly key: string }
   | { readonly ok: true; readonly json: boolean; readonly mode: "set"; readonly assignments: readonly ConfigAssignment[] }
   | { readonly ok: false; readonly json: boolean; readonly token: string; readonly args: string };
 
@@ -315,6 +424,9 @@ function parseConfigArgs(
   }
   if (extras.length === 1 && (extras[0] === "--help" || extras[0] === "help")) {
     return { ok: true, json, mode: "help" };
+  }
+  if ((fallbackToken === "/config" || fallbackToken === "/settings") && extras[0]?.toLowerCase() === "why" && extras.length === 2) {
+    return { ok: true, json, mode: "why", key: extras[1]! };
   }
   if (fallbackToken === "/config" || fallbackToken === "/settings") {
     const assignments = extras.map(parseConfigAssignment);
@@ -479,6 +591,7 @@ function normalizeConfigEffort(value: string): ChatOperatorState["effort"] | und
 function formatConfigHelp(command: string, json: boolean): string {
   const examples = [
     `${command} --json`,
+    `${command} why model`,
     `${command} theme=plain statusline=false --json`,
     `${command} thinking=false effort=low --json`,
     "/theme auto",
@@ -500,7 +613,8 @@ function formatConfigHelp(command: string, json: boolean): string {
     "",
     "  Config settings",
     `  Settable: ${CONFIG_SET_KEYS.join(", ")}`,
-    `  Try: ${examples.slice(0, 3).join(" | ")}`,
+    `  Try: ${examples.slice(0, 4).join(" | ")}`,
+    "  Why: /config why <key> explains the winning source and overridden layers",
     "  Safety: session-local, no model turn, no shell, no network, no secret read",
     ""
   ].join("\n");
@@ -640,12 +754,12 @@ function formatConfigSafetyArgumentError(
     valid: isPermissionsToken(command)
       ? ["--json", "status --json", "queue --json", "grants --json"]
       : isConfigToken(command)
-        ? ["--json", "--help", "key=value"]
+        ? ["--json", "--help", "why <key>", "key=value"]
         : ["--json"],
     examples: isPermissionsToken(command)
       ? permissionsExamples(command)
       : isConfigToken(command)
-        ? [`${command} --json`, `${command} --help`, `${command} theme=plain statusline=false --json`]
+        ? [`${command} --json`, `${command} --help`, `${command} why model`, `${command} theme=plain statusline=false --json`]
         : [`${fallbackToken} --json`]
   };
   if (json) {

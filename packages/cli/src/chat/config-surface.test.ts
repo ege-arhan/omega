@@ -124,6 +124,24 @@ describe("config and permissions chat surface", () => {
     }
   });
 
+  it("answers /config why without a model turn and includes provenance on /settings", async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), "omega-chat-config-why-"));
+    try {
+      const surface = configSafetySurface(workspace);
+      await expect(surface.registry.dispatch("/config", undefined)).resolves.toBe(true);
+      expect(surface.out.text()).toContain("model/provider     : fixture-model / fixture-provider [source: default]");
+      await expect(surface.registry.dispatch("/config why model", undefined)).resolves.toBe(true);
+      expect(surface.out.text()).toContain("model = fixture-model ← Omega built-in default says fixture-model");
+      await expect(surface.registry.dispatch("/settings why model --json", undefined)).resolves.toBe(true);
+      const receipt = JSON.parse(surface.out.text().split("\n").find((line) => line.startsWith("{"))!) as {
+        configWhy?: { winner?: string; safety?: { modelTurn?: boolean } }
+      };
+      expect(receipt.configWhy).toMatchObject({ winner: "default", safety: { modelTurn: false } });
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("applies /config key=value settings and exposes config help without a model turn", async () => {
     const workspace = await mkdtemp(path.join(tmpdir(), "omega-chat-config-set-"));
     try {
