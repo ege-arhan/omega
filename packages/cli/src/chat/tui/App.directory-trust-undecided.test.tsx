@@ -146,9 +146,8 @@ describe("ChatApp — the launch trust card blocks an undecided directory", () =
     const { lastFrame, stdin } = launch(ws, env, controller);
     await vi.waitFor(() => expect(lastFrame() ?? "").toMatch(/trust check/i));
     await sleep(50);
-    stdin.write("\x1b[B"); // ↓ to "preview what would load"
+    stdin.write("p"); // preview is information-only and stays off the choice list
     await sleep(20);
-    stdin.write("\r");
     await vi.waitFor(() => expect(flat(lastFrame())).toContain("would load if trusted"));
     const frame = flat(lastFrame());
     expect(frame).toMatch(/trust check/i);

@@ -100,7 +100,7 @@ interface Run {
 const ANSWER_TRUST: readonly Step[] = [
   // The integrated launch asks directory trust before setup. Drive the real safe dismissal;
   // do not pre-populate a trust receipt or pass a flag that skips the first-run ceremony.
-  ["wait", "New directory — trust check", 150], ["quiet", 0.8, 15], ["send", "\u001b"],
+  ["wait", "Trust check: do you trust this folder?", 150], ["quiet", 0.8, 15], ["send", "\u001b"],
 ];
 
 /** Fresh first screen: once trust is answered, the login menu opens by itself (no model, nothing saved). */

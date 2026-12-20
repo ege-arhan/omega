@@ -62,6 +62,12 @@ describe("trustPromptAction (pure key map)", () => {
     }
   });
 
+  it("p opens the read-only preview without adding a third choice row", () => {
+    expect(trustPromptAction("p", {}, trustDefaultIndex())).toEqual({ kind: "preview" });
+    expect(trustPromptAction("P", {}, trustDefaultIndex())).toEqual({ kind: "preview" });
+    expect(trustPromptAction("p", {}, trustDefaultIndex(), true)).toEqual({ kind: "text", text: "p" });
+  });
+
   it("no character of a typed sentence decides anything", () => {
     for (const sentence of ["ok do this instead", "stop, run the tests first", "actually never mind just say hello"]) {
       for (const ch of sentence) {
@@ -159,26 +165,23 @@ describe("trustPromptAction (pure key map)", () => {
 });
 
 describe("TrustPrompt render", () => {
-  it("names the threat model, the directory, what stays in force, and how to change it later", () => {
+  it("uses the standard confirm pattern and keeps the trust facts reachable", () => {
     const { lastFrame } = render(
       <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_ESCALATED} columns={100} onDecide={() => {}} />
     );
     const frame = lastFrame() ?? "";
-    expect(frame).toMatch(/New directory — trust check/);
+    expect(frame).toMatch(/Trust check: do you trust this folder\?/);
     expect(frame).toContain("/work/project-a/sub");
-    expect(frame).toMatch(/prompt injection/i);
-    expect(frame).toMatch(/risky shell/i);
-    expect(frame).toMatch(/cannot self-approve/i);
+    expect(frame).toMatch(/Omega can read, edit and run files here/i);
     expect(frame).toMatch(/repository extends above/i);
-    // both choices offered — as a select list, NOT as bare-letter binds (T4)
-    expect(frame).toContain("trust this directory");
+    expect(frame).toContain("❯ trust this directory");
     expect(frame).toContain("run reduced");
+    expect(frame).toContain("space remember");
     const flat = flatten(frame);
-    expect(flat).toContain("Enter: trust this directory · ↓ then Enter: run reduced · esc decide later");
-    expect(flat).toContain("[ ] remember (space) — off: this session only; asked again next launch");
-    expect(flat).toContain("~/.omega/directory-trust (out-of-repo) · /trust changes it · /trust reset");
-    // TUI-B08 — the old footer promised an undo that was "delete that file" (which fails every directory closed).
-    expect(flat).not.toMatch(/delete that file/);
+    expect(flat).toContain("Enter: trust this directory · ↓ then Enter: run reduced · p preview");
+    expect(flat).not.toContain("Always:");
+    expect(flat).not.toContain("gate-policy contract");
+    expect(flat).not.toContain("~/.omega/directory-trust");
   });
 
   it("no longer advertises a bare-letter bind", () => {
@@ -192,13 +195,51 @@ describe("TrustPrompt render", () => {
     }
   });
 
+  it("opens the preview from its key without putting preview in the choice list", async () => {
+    const { lastFrame, stdin } = render(
+      <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={() => {}} />
+    );
+    await sleep(SETTLE);
+    expect(lastFrame() ?? "").not.toContain("preview what would load");
+    stdin.write("p");
+    await sleep(SETTLE);
+    const frame = flatten(lastFrame() ?? "");
+    expect(frame).toContain("would load if trusted (names only; nothing runs)");
+    expect(frame).not.toMatch(/❯ preview|\n\s+preview/);
+  });
+
+  it("shows only non-empty inventory groups and a one-line notice for an empty folder", () => {
+    const groups = [
+      { kind: "instructions" as const, label: "instruction files", items: ["AGENTS.md"] },
+      { kind: "skills" as const, label: "skills", items: [] },
+      { kind: "mcpServers" as const, label: "MCP servers", items: [] },
+      { kind: "hooks" as const, label: "hooks", items: [] },
+      { kind: "approvalSettings" as const, label: "approval settings", items: [] },
+      { kind: "tools" as const, label: "tools", items: [] }
+    ];
+    const inventory = { directory: "/work/standalone", groups, total: 1 };
+    const { lastFrame } = render(
+      <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={() => {}} inventory={inventory} />
+    );
+    const frame = flatten(lastFrame() ?? "");
+    expect(frame).toContain("instruction files (1): AGENTS.md");
+    expect(frame).not.toContain("skills (0)");
+    expect(frame).not.toContain("hooks (0)");
+
+    const empty = { ...inventory, total: 0, groups: groups.map((group) => ({ ...group, items: [] })) };
+    const { lastFrame: emptyFrame } = render(
+      <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={() => {}} inventory={empty} />
+    );
+    expect(flatten(emptyFrame() ?? "")).toContain("Loads from this folder: nothing");
+  });
+
   it("a non-escalated directory shows no ▲ escalation warning", () => {
     const { lastFrame } = render(
       <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={100} onDecide={() => {}} />
     );
     const frame = lastFrame() ?? "";
     expect(frame).not.toContain("▲");
-    expect(frame).toMatch(/directory only/i);
+    expect(frame).toMatch(/files here can steer the model/i);
   });
 
   it("keeps both decisions legible within a 40-column terminal", () => {
@@ -208,7 +249,7 @@ describe("TrustPrompt render", () => {
     const frame = lastFrame() ?? "";
     expect(frame).toContain("trust this directory");
     expect(frame).toContain("run reduced");
-    expect(frame).toMatch(/directory-trust|out-of-repo/i);
+    expect(frame).toMatch(/p preview|esc decide later/i);
     expect(frame.split("\n").every((line) => line.length <= 40)).toBe(true);
   });
 
@@ -607,7 +648,7 @@ describe("TrustPrompt · where the card opens (lead rulings 270 and 307)", () =>
         <TrustPrompt theme={defaultTuiTheme} ceremony={CEREMONY_PLAIN} columns={columns} onDecide={() => {}} />
       );
       await sleep(SETTLE);
-      expect(flatten(lastFrame() ?? "")).toContain("[ ] remember (space) — off: this session only; asked again next launch");
+      expect(flatten(lastFrame() ?? "")).toContain("space remember");
       unmount();
     }
   });

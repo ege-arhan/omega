@@ -46,9 +46,7 @@ describe("story: trust short-card", () => {
     const lines = visibleLines(frame);
     expect(lines.length).toBeLessThan(16);
     expect(frame).toMatch(/trust check/i);
-    expect(frame).toMatch(/prompt injection/i);
-    expect(frame).toMatch(/risky shell/i);
-    expect(frame).toMatch(/cannot self-approve/i);
+    expect(frame).toMatch(/Omega can read, edit and run files here/i);
     expect(frame).toContain("run reduced");
     expect(frame).toContain("trust this directory");
     expect(frame).not.toMatch(/\[t\]/);
@@ -69,8 +67,8 @@ describe("story: trust short-card", () => {
     expect(frame).toContain("run reduced");
     expect(frame).toContain("trust this directory");
     expect(lines.every((line) => line.length <= 40)).toBe(true);
-    expect(frame).toMatch(/Risk: prompt injection/);
-    expect(frame).toMatch(/Always: risky shell/);
+    expect(frame).toMatch(/Files here can steer the model/);
+    expect(frame).toMatch(/p preview/);
   });
 
   it("App gives the first-run trust card the 20x40 fullscreen viewport", async () => {

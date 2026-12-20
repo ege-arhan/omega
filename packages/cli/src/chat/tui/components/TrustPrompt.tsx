@@ -23,9 +23,9 @@ import { carriesPasteMarker, sanitizeStrayPromptText } from "../terminal-input.j
  * A directory with no verified decision is reduced (`directoryTrustAllowsRelaxations`, the one trust predicate), and
  * the launch card is shown before any of its content loads: App does not start the controller, which reads the
  * instruction files, `.omega/agents` specs, stored skills and the project config, before the card is answered. The
- * card offers three rows: "trust this directory", "run reduced", and "preview what would load", a one-time preview
- * that lists those files and settings by name ({@link directoryTrustPreview}) and decides nothing. A card that is
- * dismissed (Esc, Ctrl-C, a closed window) leaves the directory undecided, which is reduced.
+ * card offers two decision rows: "trust this directory" and "run reduced". `p` opens a one-time preview that lists
+ * the files and settings by name ({@link directoryTrustPreview}) and decides nothing. A card that is dismissed (Esc,
+ * Ctrl-C, a closed window) leaves the directory undecided, which is reduced.
  *
  * ── TUI-B08 (X15, X16) · ONE ENTER, AND ESC DECIDES NOTHING ─────────────────────────────────────
  *
@@ -60,9 +60,8 @@ import { carriesPasteMarker, sanitizeStrayPromptText } from "../terminal-input.j
  *     under the cursor is the safe one and only a deliberate ↑ reaches "trust".
  *   - Once anything was typed or pasted here, Space is text for the card's lifetime, so prose can never save a choice.
  *
- * Keys: Enter confirm (on the preview row: show or hide the preview) · ↑/↓ or Tab select · Space remember · Esc decide
- * later. While mounted this overlay owns the
- * keyboard (App stands its global handler down), exactly like every other overlay.
+ * Keys: Enter confirm · ↑/↓ or Tab select · Space remember · p preview · Esc decide later. While mounted this overlay owns
+ * the keyboard (App stands its global handler down), exactly like every other overlay.
  */
 export interface TrustPromptProps extends WithTheme {
   readonly ceremony: TrustCeremonyModel;
@@ -100,36 +99,31 @@ export type TrustPromptChoice =
   | { readonly kind: "decide"; readonly decision: DirectoryTrustDecision; readonly remember: boolean };
 
 /**
- * Options in menu order: "trust this directory", then "run reduced". From `trusted` every key moves toward `reduced`;
- * from `reduced` only ↑ or ← reaches `trusted`, one aimed key. Where the card OPENS is {@link trustCardOpensOn} (lead
- * rulings 270 and 307): on `reduced` wherever this session runs reduced (an undecided directory included), so one
- * Enter on `trusted` cannot widen it, and on the `/trust` card over a saved `reduced`; on `trusted` only on a `/trust`
- * card in a trusted session. After typing, the highlight is put on `reduced` (see the class comment).
+ * The two decision rows in menu order. Preview is deliberately not a row: `p` opens it without competing with the
+ * safe choice, so the card can stay a standard two-choice confirmation while keeping the preview reachable.
  */
-export const TRUST_OPTIONS: readonly TrustCardOption[] = ["trusted", "reduced", "preview"] as const;
+export const TRUST_OPTIONS: readonly DirectoryTrustDecision[] = ["trusted", "reduced"] as const;
 
-/** A row of the card: one of the two decisions, or the one-time preview, which decides nothing. */
-export type TrustCardOption = DirectoryTrustDecision | "preview";
+/** A decision row on the card. The read-only preview is opened with `p` and is not a decision. */
+export type TrustCardOption = DirectoryTrustDecision;
 
 /** The outcome typing falls back to: the recoverable one. */
 const SAFE_TRUST_DECISION: DirectoryTrustDecision = "reduced";
 
 export const TRUST_LABELS: Record<TrustCardOption, string> = {
   trusted: "trust this directory",
-  reduced: "run reduced",
-  preview: "preview what would load"
+  reduced: "run reduced"
 };
 
 /** Plain-language gloss for the highlighted option. */
 export const TRUST_OPTION_GLOSS: Record<TrustCardOption, string> = {
   trusted: "its AGENTS.md and saved approvals apply",
-  reduced: "its AGENTS.md stays out and saved approvals ask again",
-  preview: "lists the files and settings trust would load, by name; decides nothing"
+  reduced: "its AGENTS.md stays out and saved approvals ask again"
 };
 
 export type TrustPromptAction =
   | { readonly kind: "decide"; readonly decision: DirectoryTrustDecision }
-  /** Enter on "preview what would load": show (or hide) the one-time preview. Decides nothing. */
+  /** `p`: show (or hide) the one-time preview. Decides nothing. */
   | { readonly kind: "preview" }
   /** Esc / Ctrl-C: nothing decided ("decide later" at launch, "no change" on `/trust`). */
   | { readonly kind: "later" }
@@ -204,12 +198,17 @@ export function trustPromptAction(
   if (ch === " " && key.escape !== true && key.return !== true && key.meta !== true && !typed && rememberArmed) {
     return { kind: "toggleRemember" };
   }
+  // Preview is information only, so it can have a shortcut without weakening the consent gesture. Once the user has
+  // started typing, keep `p` as their text just like every other letter.
+  if (!typed && key.meta !== true && ch.toLowerCase() === "p") {
+    return { kind: "preview" };
+  }
   const gesture = consentGesture(ch, key, sel, TRUST_OPTIONS, typed);
   switch (gesture.kind) {
     case "cancel":
       return { kind: "later" };
     case "commit":
-      return gesture.option === "preview" ? { kind: "preview" } : { kind: "decide", decision: gesture.option };
+      return { kind: "decide", decision: gesture.option };
     case "move":
       return { kind: "move", delta: gesture.delta };
     case "disarm":
@@ -358,42 +357,18 @@ export function TrustPrompt({ theme, ceremony, columns, rows, onDecide, onStrayI
 
   // UXC-7 / T4 — identical cell shape for active + inactive so the option widths don't jump as you move through,
   // and no bracketed letter: a bare letter does not decide, and advertising one that does nothing is worse than none.
-  const options = (
-    <Box flexWrap="wrap">
-      {TRUST_OPTIONS.map((option, i) => {
-        const cell = ` ${TRUST_LABELS[option]} `;
-        return (
-          <Text key={option}>{sel === i ? (
-            <Text color={theme.warn} inverse bold>{cell}</Text>
-          ) : (
-            <Text color={theme.muted}>{cell}</Text>
-          )}</Text>
-        );
-      })}
-    </Box>
-  );
-
+  const actionHint = compact
+    ? "Enter · ↑↓ · p preview · space"
+    : `Enter confirm · ↑↓ move · p preview · space remember`;
+  const choiceHint = `${trustKeysLine(selected, compact)} · p preview · space remember`;
   const hint = typedHint
-    ? (compact
-      ? `↑↓/tab hands keys back · ${escWord} · typing kept`
-      : `↑/↓ or tab hands the keys back (choice does not move) · ${escWord} · your typing is kept for your next message`)
-    : trustHintLine(trustKeysLine(selected, compact), escWord, columns !== undefined ? Math.min(columns, 88) - 4 : undefined);
+    ? (compact ? `↑↓ first, then Enter · ${escWord}` : `press ↑ or ↓ first, then Enter · ${escWord}`)
+    : trustHintLine(choiceHint.length <= (width ?? Number.POSITIVE_INFINITY) - 4 ? choiceHint : actionHint, escWord, width !== undefined ? width - 4 : undefined);
 
   const risk = compact
-    ? "Risk: prompt injection — files can steer the model."
-    : "Risk: prompt injection — files here can steer the model; trusting a repo may widen scope.";
-  const always = compact
-    ? "Always: risky shell still asks; cannot self-approve."
-    : "Always: risky shell and deletes still ask; repo rules cannot self-approve.";
-  // The log is OUT of the repo (a clone cannot pre-approve itself); `/trust` changes a saved choice, `/trust reset`
-  // forgets it. $OMEGA_HOME relocates the whole Omega home. A compact card names `/trust reset` where its interior (the
-  // width less the border and padding) holds the line on one row; a narrower one, such as the 40-column card, keeps the
-  // log path and `/trust` so it stays within its 16-line budget with the preview row, and the /help summary of `/trust`
-  // names `/trust reset`.
-  const compactStored = "~/.omega/directory-trust · /trust · /trust reset";
-  const stored = compact
-    ? (Math.min(columns ?? 0, 88) - 4 >= compactStored.length ? compactStored : "~/.omega/directory-trust · /trust")
-    : "~/.omega/directory-trust (out-of-repo) · /trust changes it · /trust reset";
+    ? "Files here can steer the model."
+    : "Omega can read, edit and run files here. Only trust folders you know.";
+  const inventoryLines = inventory !== undefined ? trustCardInventoryLines(inventory, width, compact, maxInventoryRows) : [];
 
   if (short) {
     const pathBudget = (width ?? 40) * 2;
@@ -403,9 +378,8 @@ export function TrustPrompt({ theme, ceremony, columns, rows, onDecide, onStrayI
         <Text bold color={theme.warn}>Directory trust check</Text>
         <Box height={2} overflow="hidden"><Text color={theme.text}>{directory}</Text></Box>
         <Text color={theme.warn} wrap="truncate-end">{escalation.reason ?? escalation.scopeNote}</Text>
-        <Text color={theme.warn}>Risk: prompt injection</Text>
-        <Text color={theme.success}>Risky shell still requires approval</Text>
-        <Text color={theme.muted}>Trust · Run reduced · Preview</Text>
+        <Text color={theme.warn}>{risk}</Text>
+        <Text color={theme.muted}>Trust · Run reduced</Text>
         <Text color={theme.text} bold>{`Selected: ${TRUST_LABELS[selected]}`}</Text>
         <Text color={theme.muted}>{locked ? "Remember: off after typing" : `Remember: ${remember ? "on" : "off"} (space)`}</Text>
         {refusal ? <Text color={theme.warn} wrap="truncate-end">{refusal}</Text> : null}
@@ -425,36 +399,34 @@ export function TrustPrompt({ theme, ceremony, columns, rows, onDecide, onStrayI
     >
       <Box>
         <Text color={theme.warn} bold>{"⚠ "}</Text>
-        <Text color={theme.text} bold>{current !== undefined ? "Directory trust check" : "New directory — trust check"}</Text>
+        <Text color={theme.text} bold>{current !== undefined ? "Directory trust check" : "Trust check: do you trust this folder?"}</Text>
       </Box>
-      <Text color={theme.muted}>{`directory  ${ceremony.directory}`}</Text>
-      {current !== undefined ? <Text color={theme.text}>{`now  ${current}`}</Text> : null}
-      <Text color={theme.muted}>{escalation.scopeNote}</Text>
+      <Text color={theme.text}>{ceremony.directory}</Text>
+      {current !== undefined ? <Text color={theme.muted}>{`now ${current}`}</Text> : null}
+      <Text color={theme.muted}>{risk}</Text>
       {escalation.escalated && escalation.reason !== undefined ? (
         <Text color={theme.warn}>{`▲ ${escalation.reason}`}</Text>
       ) : null}
-      {inventory !== undefined ? trustCardInventoryLines(inventory, width, compact, maxInventoryRows).map((line, index) => (
-        <Text key={`inventory-${index}`} color={index === 0 ? theme.text : theme.muted}>{line}</Text>
-      )) : null}
-      <Text color={theme.warn}>{risk}</Text>
-      <Text color={theme.success}>{always}</Text>
-      {options}
-      {refusal !== undefined ? (
-        <Text color={theme.warn}>{refusal}</Text>
-      ) : compact ? null : (
-        <Text color={theme.muted}>{`${TRUST_LABELS[selected]}: ${TRUST_OPTION_GLOSS[selected]}`}</Text>
-      )}
+      {inventoryLines.map((line, index) => (
+        <Text key={`inventory-${index}`} color={theme.muted}>{line}</Text>
+      ))}
+      <Box flexDirection="column" marginTop={1}>
+        {TRUST_OPTIONS.map((option, i) => (
+          <Text key={option} {...(sel === i ? { color: theme.warn, bold: true } : { color: theme.muted })}>
+            {`${sel === i ? "❯" : " "} ${TRUST_LABELS[option]}`}
+            {sel === i && !compact ? <Text color={theme.muted} bold={false}>{`: ${TRUST_OPTION_GLOSS[option]}`}</Text> : null}
+          </Text>
+        ))}
+      </Box>
       {preview !== undefined ? (
         <Box flexDirection="column">
           <Text color={theme.text}>{"would load if trusted (names only; nothing runs):"}</Text>
           {preview.map((line, index) => <Text key={`preview-${index}`} color={theme.muted}>{`  ${line}`}</Text>)}
         </Box>
       ) : null}
-      <Text color={remember ? theme.warn : theme.muted}>{trustRememberLine({ remember, locked, saved }, compact)}</Text>
-      <Text color={theme.muted}>
-        {compact ? hint : `${hint}  ·  ${ceremony.contractVersion}`}
-      </Text>
-      <Text color={theme.dim}>{stored}</Text>
+      {refusal !== undefined ? <Text color={theme.warn}>{refusal}</Text> : null}
+      <Text color={theme.muted}>{hint}</Text>
+      {remember || saved !== undefined ? <Text color={theme.warn}>{trustRememberLine({ remember, locked, saved }, compact)}</Text> : null}
     </Box>
   );
 }
@@ -471,9 +443,14 @@ export function trustCardInventoryMoreLine(hidden: number): string {
  */
 export function trustCardInventoryLines(inventory: DirectoryTrustInventory, width: number | undefined, compact: boolean, maxRows?: number): string[] {
   const inner = width !== undefined ? width - 4 : undefined;
+  // The card answers "what is in this folder?", not "which six loaders exist?". Keep the total for the heading but
+  // omit empty groups at every width; an entirely empty folder falls through to the inventory's one-line notice.
+  const visibleInventory = inventory.groups.every((group) => group.items.length > 0)
+    ? inventory
+    : { ...inventory, groups: inventory.groups.filter((group) => group.items.length > 0) };
   const lines = compact
-    ? directoryTrustInventoryLines(inventory, { compact }).map((line) => (inner !== undefined && line.length > inner ? `${line.slice(0, Math.max(1, inner - 1))}…` : line))
-    : directoryTrustInventoryLines(inventory, { ...(inner !== undefined ? { width: inner } : {}), compact });
+    ? directoryTrustInventoryLines(visibleInventory, { compact }).map((line) => (inner !== undefined && line.length > inner ? `${line.slice(0, Math.max(1, inner - 1))}…` : line))
+    : directoryTrustInventoryLines(visibleInventory, { ...(inner !== undefined ? { width: inner } : {}), compact });
   const budget = maxRows !== undefined ? Math.max(2, Math.floor(maxRows)) : undefined;
   if (budget === undefined || lines.length <= budget) return lines;
   const kept = lines.slice(0, budget - 1);
@@ -492,7 +469,7 @@ import { directoryTrustInventoryLines, type DirectoryTrustInventory } from "../.
 export function trustKeysLine(selected: TrustCardOption, compact = false): string {
   if (selected === "reduced") return compact ? "Enter: run reduced · ↑ Enter: trust" : "Enter: run reduced · ↑ then Enter: trust this directory";
   if (selected === "trusted") return compact ? "Enter: trust · ↓ Enter: run reduced" : "Enter: trust this directory · ↓ then Enter: run reduced";
-  return compact ? "Enter: preview · ↑ Enter: choose" : "Enter: show or hide the preview · ↑ then Enter: choose a row";
+  return compact ? "Enter confirm" : "Enter confirm the highlighted choice";
 }
 
 /** The footer row under the card (the status bar's place): the card's real keys, in place of the model name. */
