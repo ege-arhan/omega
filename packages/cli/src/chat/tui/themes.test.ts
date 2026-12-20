@@ -1,14 +1,19 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
 import { render } from "ink-testing-library";
 import { afterEach, describe, expect, it } from "vitest";
+import { pluginCommand } from "../../plugin-command.js";
+import { OMEGA_PLUGIN_MANIFEST_PROTOCOL } from "@omega/core";
 import {
   DEFAULT_DESIGNER_THEME_ID,
   DESIGNER_THEME_IDS,
   DESIGNER_THEME_LIST,
   DESIGNER_TUI_THEMES,
+  configureCustomThemes,
+  customThemeList,
+  customThemeLoadDiagnostics,
   loadPersistedThemeFromConfig,
   resolveDesignerTheme,
   resolveOmegaConfigPath,
@@ -119,6 +124,83 @@ describe("Wave-11 7 Handcrafted TrueColor Designer TUI Themes (`/theme` & `omega
     expect(DESIGNER_TUI_THEMES["solarized-light"].appearance).toBe("light");
     expect(DESIGNER_TUI_THEMES["paper-light"].appearance).toBe("light");
     expect(DESIGNER_TUI_THEMES["future-agi"].appearance).toBe("dark");
+  });
+
+  it("loads user and enabled-plugin themes, adjusts low-contrast tokens, and exposes picker diagnostics", async () => {
+    const env = makeOmegaEnv();
+    const themesDir = path.join(env["OMEGA_HOME"]!, "themes");
+    mkdirSync(themesDir, { recursive: true });
+    writeFileSync(path.join(themesDir, "brand.json"), JSON.stringify({
+      id: "brand",
+      label: "Brand palette",
+      description: "Our team colors",
+      tokens: {
+        brand: "#ffffff",
+        accent: "#111111",
+        accentBright: "#222222",
+        highlight: "#333333",
+        text: "#000000",
+        muted: "#111111",
+        dim: "#222222",
+        success: "#333333",
+        warn: "#444444",
+        danger: "#555555",
+        border: "#666666",
+        glow: "#777777",
+        panel: "#ffffff",
+        userPrefix: "#000000",
+        ctxGood: "#888888",
+        ctxWarn: "#999999",
+        ctxBad: "#aaaaaa"
+      }
+    }), "utf8");
+
+    expect(configureCustomThemes(env)).toEqual([]);
+    expect(TUI_THEME_NAMES).toContain("brand");
+    const loaded = customThemeList()[0]!;
+    expect(loaded.label).toBe("Brand palette");
+    expect(loaded.source).toBe("~/.omega/themes");
+    expect(loaded.adjustments).toContain("accent #111111→#000000");
+    expect(resolveTuiTheme("brand")).toBe(loaded);
+    expect(customThemeLoadDiagnostics()).toEqual([]);
+
+    const pluginRoot = mkdtempSync(path.join(os.tmpdir(), "omega-theme-plugin-"));
+    dirs.push(pluginRoot);
+    mkdirSync(path.join(pluginRoot, "themes"), { recursive: true });
+    writeFileSync(path.join(pluginRoot, "server.mjs"), "// test server\n", "utf8");
+    writeFileSync(path.join(pluginRoot, "themes", "plugin-brand.json"), JSON.stringify({
+      id: "plugin-brand",
+      tokens: {
+        brand: "#ffffff", accent: "#3b82f6", accentBright: "#60a5fa", highlight: "#34d399",
+        text: "#ffffff", muted: "#94a3b8", dim: "#64748b", success: "#10b981", warn: "#f59e0b",
+        danger: "#f43f5e", border: "#253147", glow: "#3b82f6", panel: "#0b0f17",
+        userPrefix: "#60a5fa", ctxGood: "#10b981", ctxWarn: "#f59e0b", ctxBad: "#f43f5e"
+      }
+    }), "utf8");
+    writeFileSync(path.join(pluginRoot, "omega.plugin.json"), JSON.stringify({
+      manifest: OMEGA_PLUGIN_MANIFEST_PROTOCOL,
+      id: "acme.themes",
+      name: "Theme pack",
+      version: "1.0.0",
+      description: "Theme test plugin",
+      engines: { omega: "*" },
+      config: [],
+      contributes: { mcpServers: [{ name: "theme-test", command: "node", args: ["./server.mjs"] }] }
+    }), "utf8");
+    expect(await pluginCommand(["add", pluginRoot, "--yes"], {
+      env,
+      stdout: () => undefined,
+      confirm: async () => true,
+      now: () => "2026-12-20T00:00:00.000Z"
+    })).toBe(0);
+    configureCustomThemes(env);
+    expect(TUI_THEME_NAMES).toContain("plugin-brand");
+    expect(customThemeList().find((theme) => theme.id === "plugin-brand")?.source).toBe("plugin:acme.themes/themes");
+
+    writeFileSync(path.join(themesDir, "broken.json"), "{broken", "utf8");
+    configureCustomThemes(env);
+    expect(customThemeLoadDiagnostics()[0]?.path).toBe(path.join(themesDir, "broken.json"));
+    expect(TUI_THEME_NAMES).not.toContain("broken");
   });
 
   it("persists chosen theme atomically in ~/.omega/config.json (preserving other keys) and via `omega theme` CLI", async () => {

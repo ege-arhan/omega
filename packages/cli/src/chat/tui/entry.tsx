@@ -48,6 +48,7 @@ import {
   terminalProfileKey,
 } from "./terminal-background.js";
 import { DEFAULT_TUI_THEME_NAME, resolveTuiTheme, setAutoThemeBackground } from "./theme.js";
+import { configureCustomThemes } from "./themes.js";
 import { consumeKeyboardEnhanceRestore, KEYBOARD_ENHANCE_DISABLE } from "./terminal-input.js";
 import type { ChatCommandIo } from "../types.js";
 import type { ChatTuiController, TuiStatus } from "./types.js";
@@ -608,6 +609,8 @@ export async function prepareChatTuiLaunch(
   // project when a user passed `--workspace <dir>` (QA-confirmed 2026-07-02).
   const workspaceRoot = resolveTuiWorkspaceRoot(args, io.workspace);
   const demo = args.includes("--demo");
+  // Load user and enabled-plugin themes before any launch seed or slash catalog is built.
+  configureCustomThemes(io.env ?? process.env);
   // An `.omega/` left without its self-ignoring `.gitignore` (older Omega, or a non-chat writer) gets
   // one before this session adds transcripts to it, so `git status` never advertises private state.
   if (!demo) {

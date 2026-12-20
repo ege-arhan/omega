@@ -27,7 +27,7 @@ const ToolsExplorerOverlay = lazy(() => import("./components/ToolsExplorerOverla
 const MigrateWizardOverlay = lazy(() => import("./components/MigrateWizardOverlay.js").then((m) => ({ default: m.MigrateWizardOverlay })));
 const SubscribeCardOverlay = lazy(() => import("./components/SubscribeCardOverlay.js").then((m) => ({ default: m.SubscribeCardOverlay })));
 const AuthProvidersOverlay = lazy(() => import("./components/AuthProvidersOverlay.js").then((m) => ({ default: m.AuthProvidersOverlay })));
-import { resolveDesignerTheme } from "./themes.js";
+import { customThemeList, resolveDesignerTheme } from "./themes.js";
 import type { MigrationPlan } from "../../migrate/index.js";
 import {
   FUTURE_AGI_SUBSCRIBE_URL,
@@ -995,11 +995,15 @@ export function ChatApp({ controller, initialStatus, theme: themeProp = defaultT
       // TRUE one-line glosses (NAMES stay in theme.ts; designer themes carry live TrueColor swatches).
       const options = TUI_THEME_NAMES.map((name) => {
         const designer = resolveDesignerTheme(name);
+        const custom = customThemeList().find((theme) => theme.id === name);
+        const adjustment = custom !== undefined && custom.adjustments.length > 0
+          ? `contrast adjusted: ${custom.adjustments.join(", ")}`
+          : undefined;
         return {
           name,
-          label: name,
-          ...(designer !== undefined ? { swatches: designer.swatches } : {}),
-          ...(TUI_THEME_OPERATOR_GLOSSES[name] !== undefined ? { detail: TUI_THEME_OPERATOR_GLOSSES[name] } : {})
+          label: custom?.label ?? name,
+          ...(designer !== undefined ? { swatches: designer.swatches } : custom !== undefined ? { swatches: custom.swatches } : {}),
+          ...(adjustment !== undefined ? { detail: adjustment } : TUI_THEME_OPERATOR_GLOSSES[name] !== undefined ? { detail: TUI_THEME_OPERATOR_GLOSSES[name] } : {})
         };
       });
       return {

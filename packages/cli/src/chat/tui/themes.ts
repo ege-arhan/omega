@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { ensurePrivateOmegaDir } from "../omega-dir.js";
+import { readPluginRegistry } from "../../plugin-store.js";
 import os from "node:os";
 import path from "node:path";
+import { setCustomTuiThemeNames } from "./theme.js";
 import type { TuiTheme } from "./theme.js";
 
 /**
@@ -353,6 +355,225 @@ export const DESIGNER_THEME_LIST: readonly DesignerTuiTheme[] = DESIGNER_THEME_I
   (id) => DESIGNER_TUI_THEMES[id]
 );
 
+const BUILT_IN_THEME_NAMES = [
+  ...DESIGNER_THEME_IDS,
+  "color",
+  "dark",
+  "auto",
+  "light",
+  "plain",
+  "forge",
+  "nebula",
+  "matrix",
+  "ice"
+] as const;
+
+const CUSTOM_THEME_TOKEN_NAMES = [
+  "brand",
+  "accent",
+  "accentBright",
+  "highlight",
+  "text",
+  "muted",
+  "dim",
+  "success",
+  "warn",
+  "danger",
+  "border",
+  "glow",
+  "panel",
+  "userPrefix",
+  "ctxGood",
+  "ctxWarn",
+  "ctxBad"
+] as const;
+
+export interface CustomTuiTheme extends TuiTheme {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly appearance: "dark" | "light";
+  readonly source: string;
+  /** Tokens changed to black/white to meet the minimum contrast against `panel`. */
+  readonly adjustments: readonly string[];
+  readonly swatches: readonly [string, string, string, string, string];
+}
+
+export interface CustomThemeDiagnostic {
+  readonly path: string;
+  readonly message: string;
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const CUSTOM_THEME_ID = /^[a-z][a-z0-9-]{0,31}$/;
+const CUSTOM_THEME_SPECIAL_VALUES = new Set(["", "bold", "dim"]);
+const CUSTOM_THEME_RESERVED_NAMES = new Set<string>(BUILT_IN_THEME_NAMES);
+let customThemeCatalog: ReadonlyMap<string, CustomTuiTheme> = new Map();
+let customThemeDiagnostics: readonly CustomThemeDiagnostic[] = [];
+
+function relativeLuminance(hex: string): number {
+  const channels = [0, 2, 4].map((offset) => parseInt(hex.slice(offset + 1, offset + 3), 16) / 255);
+  return channels.reduce((sum, channel, index) => {
+    const linear = channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return sum + [0.2126, 0.7152, 0.0722][index]! * linear;
+  }, 0);
+}
+
+function contrastRatio(foreground: string, background: string): number {
+  const [hi, lo] = [relativeLuminance(foreground), relativeLuminance(background)].sort((a, b) => b - a) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function adjustedColor(value: string, background: string, minimum: number): string {
+  if (!HEX_COLOR.test(value) || contrastRatio(value, background) >= minimum) return value;
+  return contrastRatio("#ffffff", background) >= contrastRatio("#000000", background) ? "#ffffff" : "#000000";
+}
+
+function objectRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function parseCustomTheme(filePath: string, source: string): { readonly theme?: CustomTuiTheme; readonly diagnostic?: CustomThemeDiagnostic } {
+  let raw: Record<string, unknown>;
+  try {
+    raw = objectRecord(JSON.parse(readFileSync(filePath, "utf8"))) ?? {};
+  } catch (error) {
+    return { diagnostic: { path: filePath, message: `invalid JSON${error instanceof SyntaxError ? `: ${error.message}` : ""}` } };
+  }
+  const stem = path.basename(filePath, ".json").toLowerCase();
+  const idRaw = typeof raw.id === "string" ? raw.id : typeof raw.name === "string" ? raw.name : stem;
+  const id = idRaw.trim().toLowerCase();
+  if (!CUSTOM_THEME_ID.test(id) || CUSTOM_THEME_RESERVED_NAMES.has(id)) {
+    return { diagnostic: { path: filePath, message: `theme id "${idRaw}" must be a new slug (a-z, 0-9, hyphen)` } };
+  }
+  const tokens = objectRecord(raw.tokens) ?? raw;
+  const missing = CUSTOM_THEME_TOKEN_NAMES.filter((key) => typeof tokens[key] !== "string");
+  if (missing.length > 0) {
+    return { diagnostic: { path: filePath, message: `missing color token(s): ${missing.join(", ")}` } };
+  }
+  const invalid = CUSTOM_THEME_TOKEN_NAMES.filter((key) => {
+    const value = tokens[key] as string;
+    return key === "panel" ? !HEX_COLOR.test(value) : !HEX_COLOR.test(value) && !CUSTOM_THEME_SPECIAL_VALUES.has(value);
+  });
+  if (invalid.length > 0) {
+    return { diagnostic: { path: filePath, message: `invalid color token(s): ${invalid.join(", ")}; use #rrggbb, "", "bold", or "dim"` } };
+  }
+
+  const panel = tokens.panel as string;
+  const adjustments: string[] = [];
+  const normalized: Record<string, string> = {};
+  for (const key of CUSTOM_THEME_TOKEN_NAMES) {
+    const value = tokens[key] as string;
+    const minimum = key === "text" || key === "brand" || key === "userPrefix" ? 4.5 : 3;
+    const next = key === "panel" || CUSTOM_THEME_SPECIAL_VALUES.has(value)
+      ? value
+      : adjustedColor(value, panel, minimum);
+    if (next !== value) adjustments.push(`${key} ${value}→${next}`);
+    normalized[key] = next;
+  }
+  const appearance = raw.appearance === "light" || raw.appearance === "dark"
+    ? raw.appearance
+    : relativeLuminance(panel) > 0.5 ? "light" : "dark";
+  const description = typeof raw.description === "string" && raw.description.trim().length > 0
+    ? raw.description.trim()
+    : `Custom ${appearance} theme`;
+  const label = typeof raw.label === "string" && raw.label.trim().length > 0 ? raw.label.trim() : id;
+  const theme = {
+    id,
+    label,
+    description,
+    appearance,
+    source,
+    adjustments,
+    brand: normalized.brand!,
+    accent: normalized.accent!,
+    accentBright: normalized.accentBright!,
+    highlight: normalized.highlight!,
+    text: normalized.text!,
+    muted: normalized.muted!,
+    dim: normalized.dim!,
+    success: normalized.success!,
+    warn: normalized.warn!,
+    danger: normalized.danger!,
+    border: normalized.border!,
+    glow: normalized.glow!,
+    panel,
+    userPrefix: normalized.userPrefix!,
+    ctxGood: normalized.ctxGood!,
+    ctxWarn: normalized.ctxWarn!,
+    ctxBad: normalized.ctxBad!,
+    swatches: [panel, normalized.accent!, normalized.highlight!, normalized.success!, normalized.danger!] as [string, string, string, string, string]
+  } satisfies CustomTuiTheme;
+  return { theme };
+}
+
+function themeFilesIn(directory: string, source: string): { readonly themes: readonly CustomTuiTheme[]; readonly diagnostics: readonly CustomThemeDiagnostic[] } {
+  let names: string[];
+  try {
+    names = readdirSync(directory).filter((name) => name.toLowerCase().endsWith(".json")).sort();
+  } catch {
+    return { themes: [], diagnostics: [] };
+  }
+  const themes: CustomTuiTheme[] = [];
+  const diagnostics: CustomThemeDiagnostic[] = [];
+  for (const name of names) {
+    const filePath = path.join(directory, name);
+    try {
+      if (!statSync(filePath).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const parsed = parseCustomTheme(filePath, source);
+    if (parsed.theme !== undefined) themes.push(parsed.theme);
+    if (parsed.diagnostic !== undefined) diagnostics.push(parsed.diagnostic);
+  }
+  return { themes, diagnostics };
+}
+
+function loadCustomThemeCatalog(env: NodeJS.ProcessEnv): { readonly themes: readonly CustomTuiTheme[]; readonly diagnostics: readonly CustomThemeDiagnostic[] } {
+  const themes: CustomTuiTheme[] = [];
+  const diagnostics: CustomThemeDiagnostic[] = [];
+  const homeThemes = path.join(path.dirname(resolveOmegaConfigPath(env)), "themes");
+  const home = themeFilesIn(homeThemes, "~/.omega/themes");
+  themes.push(...home.themes);
+  diagnostics.push(...home.diagnostics);
+  for (const plugin of readPluginRegistry(env).plugins) {
+    if (!plugin.enabled) continue;
+    const pluginThemes = themeFilesIn(path.join(plugin.root, "themes"), `plugin:${plugin.id}/themes`);
+    themes.push(...pluginThemes.themes);
+    diagnostics.push(...pluginThemes.diagnostics);
+  }
+  return { themes, diagnostics };
+}
+
+/** Load user and enabled-plugin themes before the TUI mounts. Invalid tokens are adjusted for contrast. */
+export function configureCustomThemes(env: NodeJS.ProcessEnv = process.env): readonly CustomThemeDiagnostic[] {
+  const loaded = loadCustomThemeCatalog(env);
+  const byId = new Map<string, CustomTuiTheme>();
+  for (const theme of loaded.themes) {
+    // A user theme wins over a plugin theme with the same id; otherwise first one wins deterministically.
+    if (!byId.has(theme.id) || theme.source === "~/.omega/themes") byId.set(theme.id, theme);
+  }
+  customThemeCatalog = byId;
+  customThemeDiagnostics = loaded.diagnostics;
+  setCustomTuiThemeNames([...byId.keys()]);
+  return customThemeDiagnostics;
+}
+
+export function resolveCustomTheme(name: string | undefined): CustomTuiTheme | undefined {
+  return name === undefined ? undefined : customThemeCatalog.get(name.trim().toLowerCase());
+}
+
+export function customThemeList(): readonly CustomTuiTheme[] {
+  return [...customThemeCatalog.values()];
+}
+
+export function customThemeLoadDiagnostics(): readonly CustomThemeDiagnostic[] {
+  return customThemeDiagnostics;
+}
+
 /** Check whether a string names one of the 7 handcrafted designer themes. */
 export function isDesignerThemeId(name: string | undefined): name is DesignerThemeId {
   if (!name) return false;
@@ -475,6 +696,7 @@ export interface ThemeCliIo {
 export async function themeCliCommand(args: readonly string[], io: ThemeCliIo): Promise<number> {
   const { resolveTuiTheme, TUI_THEME_NAMES } = await import("./theme.js");
   const env = io.env ?? process.env;
+  configureCustomThemes(env);
   const json = args.includes("--json");
 
   if (args.includes("--help") || args.includes("-h")) {
