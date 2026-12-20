@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -936,11 +936,31 @@ export interface GitRootDeps {
   readonly runGit: (workspaceRoot: string) => string | undefined;
 }
 
+/** Async git-root resolution dependency (injectable so tests never spawn git). */
+export interface AsyncGitRootDeps {
+  readonly runGit: (workspaceRoot: string) => Promise<string | undefined>;
+}
+
 /** Resolve the git repository root for `workspaceRoot`, fail-soft (undefined outside a repo / on error). */
 export function resolveGitRoot(workspaceRoot: string, deps?: GitRootDeps): string | undefined {
   const run = deps?.runGit ?? defaultRunGit;
   const out = run(workspaceRoot);
   return out !== undefined && out.length > 0 ? out : undefined;
+}
+
+/** Resolve the git repository root without blocking the TUI launch on a child-process wait. */
+export async function resolveGitRootAsync(
+  workspaceRoot: string,
+  deps?: AsyncGitRootDeps,
+): Promise<string | undefined> {
+  const run = deps?.runGit ?? defaultRunGitAsync;
+  try {
+    const out = await run(workspaceRoot);
+    const trimmed = out?.trim();
+    return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+  } catch {
+    return undefined;
+  }
 }
 
 function defaultRunGit(workspaceRoot: string): string | undefined {
@@ -955,6 +975,22 @@ function defaultRunGit(workspaceRoot: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function defaultRunGitAsync(workspaceRoot: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["rev-parse", "--show-toplevel"],
+      {
+        cwd: workspaceRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1_000,
+      },
+      (error, stdout) => resolve(error === null && typeof stdout === "string" ? stdout : undefined),
+    );
+  });
 }
 
 /** The fully-resolved ceremony the {@link TrustPrompt} renders (pure projection). */
