@@ -13,7 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { freshChatRoot } from "./chat-forge-scripted.test-helper.js";
-import { SKILL_FILE_GUIDANCE_LINE, SKILL_FILE_LIMITS, SKILL_FILE_PERMISSION_KEYS, discoverSkillFiles, parseSkillFileMirror } from "./skill-files.js";
+import { SKILL_FILE_GUIDANCE_LINE, SKILL_FILE_LIMITS, SKILL_FILE_PERMISSION_KEYS, SKILL_FILE_ROOTS, discoverSkillFiles, parseSkillFileMirror } from "./skill-files.js";
 
 const disposers: (() => void)[] = [];
 afterEach(() => {
@@ -127,6 +127,13 @@ describe("skill-files mirror: parse and limits", () => {
     expect(SKILL_FILE_LIMITS).toEqual({ maxSkills: 32, maxEntriesPerDirectory: 256, maxFileBytes: 32_000, maxInstructionChars: 16_000, maxTotalChars: 64_000 });
     expect([...SKILL_FILE_PERMISSION_KEYS].sort()).toEqual(["allowed-tools", "allowed_tools", "approval", "approvals", "network", "permissions", "shell", "tools"]);
     expect(SKILL_FILE_GUIDANCE_LINE).toBe("This skill is guidance only. It grants no tool, approval or permission.");
+    expect(SKILL_FILE_ROOTS.map((root) => root.folder)).toEqual([
+      "$OMEGA_HOME/skills",
+      "$CLAUDE_CONFIG_DIR/skills",
+      "<project>/.omega/skills",
+      "<project>/.claude/skills",
+      "<project>/.agents/skills",
+    ]);
   });
 
   it("reads homes only from the env it is given: with no HOME, OMEGA_HOME or CLAUDE_CONFIG_DIR only project roots are read", async () => {

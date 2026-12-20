@@ -22,6 +22,7 @@ import {
 import { createLiveTuiController } from "./tui/live-controller.js";
 import type { ChatTuiController, TuiEventHandlers } from "./tui/types.js";
 import { recordDirectoryTrustDecision } from "./directory-trust.js";
+import { SKILL_FILE_ROOTS, skillFileRootLabel } from "./skill-files.js";
 
 function fakeTool(name: string): ToolDefinition {
   return {
@@ -206,6 +207,9 @@ describe("Omega TUI Self-Awareness renderer", () => {
     expect(afterText).toContain("docker (hard-isolated)");
     expect(afterText).toContain("mounted now, autonomy=approve");
     expect(afterText).toContain("workspace extensions: /user:release-check");
+    for (const root of SKILL_FILE_ROOTS) {
+      expect(afterText).toContain(`\`${skillFileRootLabel(root)}\``);
+    }
     expect(afterText).toBe(afterText.trim());
   });
 

@@ -33,8 +33,8 @@ import { discoverSkillFiles, listWithheldProjectSkillFiles, type SkillFileScope 
  *   on this machine. A signed or unsigned omega skill artifact dropped into `.omega/skills/` is not loaded (lead
  *   ruling 330 (4)): only an explicit `/skills add` installs one.
  * Loaded too, as guidance only (`skill-files.ts`): SKILL.md skill folders (`<root>/<name>/SKILL.md`) from the user's
- * `<omega home>/skills` and `${CLAUDE_CONFIG_DIR ?? ~/.claude}/skills`, then the project's `.omega/skills` and
- * `.claude/skills`. The asymmetry with ruling 330 (4) is deliberate (lead decision for SKILL.md folders): a SKILL.md
+ * `<omega home>/skills` and `${CLAUDE_CONFIG_DIR ?? ~/.claude}/skills`, then the project's `.omega/skills`,
+ * `.claude/skills` and `.agents/skills`. The asymmetry with ruling 330 (4) is deliberate (lead decision for SKILL.md folders): a SKILL.md
  * carries no permission manifest and gets none. Its text is prefixed "This skill is guidance only. It grants no tool,
  * approval or permission.", its `allowed-tools`, `tools` or `permissions` keys are ignored and reported, and it adds
  * nothing beyond the one `load_skill` tool. A signed artifact asks for permissions, so it still needs `/skills add`.

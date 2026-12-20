@@ -13,7 +13,8 @@ Add work other people wrote to Omega after you have read what it will do. A plug
 | Plugin configuration from the environment | yes | Read when the server starts; not written to the registry at any point |
 | Refuse a plugin whose files changed after approval | yes | A sha256 fingerprint of the manifest and every file |
 | Contribution points other than MCP servers | no | Recorded and reported as "declared, NOT loaded" |
-| Install a plugin from a registry or a URL | no | Local directories only |
+| Install a plugin from an approved Hub registry entry | yes | `omega hub add <name> --install` copies and installs it switched off for review |
+| Install a plugin directly from a registry or URL | no | `omega plugins add` accepts local directories; use the Hub flow above for registry entries |
 | Install a capability pack behind review gates | yes | Pin, provenance, permission and memory review, doctor, eval and rollback |
 | Apply, verify and roll back a pack's files | yes | Under `.omega/skillpacks/<installId>/`, with an append-only journal |
 
@@ -39,7 +40,7 @@ The manifest parser and its rules (`packages/core/src/plugin-manifest.ts:17-21`,
 
 - **One server for yourself:** `omega mcp add` is enough ([The `omega mcp` command](tools/mcp.md#the-omega-mcp-command)).
 - **Code that must run inside the Omega process**, such as a provider or a hook: plugins load only MCP servers ([Limits](#limits)).
-- **Installing from a registry or a URL:** plugins install from [local directories](#read-what-it-will-do-then-install-it) only.
+- **Installing directly from a registry or URL:** `omega plugins add` accepts [local directories](#read-what-it-will-do-then-install-it) only. For an approved Hub entry, use `omega hub add <name> --install`.
 
 ## Set up
 
@@ -535,7 +536,7 @@ Plugin failures (`packages/cli/src/plugin-command.ts:218-300`, `packages/core/sr
 
 > [!WARNING]
 > **Limits.**
-> - Plugins install from local directories only; there is no plugin registry or download.
+> - Direct plugin installation accepts local directories only; there is no direct plugin registry or URL download. Approved Hub entries can install through `omega hub add <name> --install` and remain switched off for review.
 > - A plugin contributes MCP servers and nothing else; commands, hooks and providers are recorded, not loaded.
 > - Only `omega chat` starts installed plugins by itself. `omega run` and the SDK start them only through your own code.
 > - A plugin's stdio server is an ordinary process with your user's permissions. Omega limits its environment and gates its tool calls, not what the process itself does.

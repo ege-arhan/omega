@@ -13,11 +13,8 @@ import { ownField, regExpTest } from "../own-fields.js";
  * guidance-only prefix. Where the harness throws on a cap, this module does not: a capped folder or skill is listed as
  * skipped with the cap as its reason, because the loader that calls it must not throw.
  *
- * Roots, in precedence order (the first of a name wins; a later one is reported as shadowed):
- * 1. user: `<omega home>/skills` (`$OMEGA_HOME`, else `$HOME/.omega`);
- * 2. user: `${CLAUDE_CONFIG_DIR ?? $HOME/.claude}/skills`;
- * 3. project: `<workspace>/.omega/skills`;
- * 4. project: `<workspace>/.claude/skills`.
+ * Roots, in precedence order (the first of a name wins; a later one is reported as shadowed). The canonical list is
+ * exported below so the implementation, docs and self-description cannot drift.
  * User folders come first so a cloned repository cannot shadow the operator's own skill. Homes are read only from the
  * `env` passed in. A project folder must resolve inside the workspace. A user folder that resolves inside the workspace
  * counts as a project folder, so it follows directory trust. Project skills load only when `projectAllowed`.
@@ -33,6 +30,19 @@ const SKILL_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const SKILL_FILE_PERMISSION_KEYS: ReadonlySet<string> = new Set(["allowed-tools", "allowed_tools", "tools", "permissions", "approval", "approvals", "network", "shell"]);
 /** The line every loaded skill text carries after its `[Skill: name] description` line. */
 export const SKILL_FILE_GUIDANCE_LINE = "This skill is guidance only. It grants no tool, approval or permission.";
+
+/** The skill-folder roots, in precedence order. Keep this list as the source for code, docs and self-awareness. */
+export const SKILL_FILE_ROOTS = [
+  { folder: "$OMEGA_HOME/skills", fallback: "~/.omega/skills", scope: "user" },
+  { folder: "$CLAUDE_CONFIG_DIR/skills", fallback: "~/.claude/skills", scope: "user" },
+  { folder: "<project>/.omega/skills", fallback: undefined, scope: "project" },
+  { folder: "<project>/.claude/skills", fallback: undefined, scope: "project" },
+  { folder: "<project>/.agents/skills", fallback: undefined, scope: "project" },
+] as const;
+
+export function skillFileRootLabel(root: (typeof SKILL_FILE_ROOTS)[number]): string {
+  return root.fallback === undefined ? root.folder : `${root.folder}, else ${root.fallback}`;
+}
 
 export type SkillFileScope = "user" | "project";
 
@@ -153,29 +163,30 @@ function absoluteHome(env: NodeJS.ProcessEnv): string | undefined {
   return home && path.isAbsolute(home) ? home : undefined;
 }
 
-/** The four roots from `env` alone (not `os.homedir()`), and a skip for a relative CLAUDE_CONFIG_DIR. */
+/** The roots from `env` alone (not `os.homedir()`), and a skip for a relative CLAUDE_CONFIG_DIR. */
 function rootCandidates(workspaceRoot: string, env: NodeJS.ProcessEnv): { readonly roots: readonly RootCandidate[]; readonly skipped: readonly SkillFileSkip[] } {
   const roots: RootCandidate[] = [];
   const skipped: SkillFileSkip[] = [];
   const home = absoluteHome(env);
+  const skillFolder = SKILL_FILE_ROOTS[0].folder.split("/").at(-1)!;
   const omegaHome = env["OMEGA_HOME"]?.trim();
   const isolatedOmegaHome = Boolean(omegaHome)
     && (home === undefined || path.resolve(omegaHome!) !== path.resolve(home, ".omega"));
-  if (omegaHome) roots.push({ scope: "user", dir: path.join(path.resolve(omegaHome), "skills") });
-  else if (home !== undefined) roots.push({ scope: "user", dir: path.join(home, ".omega", "skills") });
+  if (omegaHome) roots.push({ scope: SKILL_FILE_ROOTS[0].scope, dir: path.join(path.resolve(omegaHome), skillFolder) });
+  else if (home !== undefined) roots.push({ scope: SKILL_FILE_ROOTS[0].scope, dir: path.join(home, ".omega", skillFolder) });
   const claudeConfig = env["CLAUDE_CONFIG_DIR"]?.trim();
   if (claudeConfig) {
-    if (path.isAbsolute(claudeConfig)) roots.push({ scope: "user", dir: path.join(claudeConfig, "skills") });
+    if (path.isAbsolute(claudeConfig)) roots.push({ scope: SKILL_FILE_ROOTS[1].scope, dir: path.join(claudeConfig, skillFolder) });
     else skipped.push({ name: "CLAUDE_CONFIG_DIR", scope: "user", source: `CLAUDE_CONFIG_DIR=${claudeConfig.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120)}`, reason: "CLAUDE_CONFIG_DIR is not an absolute path, so its skills folder is not read" });
   } else if (home !== undefined && !isolatedOmegaHome) {
     // M10K-008 / SC-015 — when OMEGA_HOME is explicitly pointed at an isolated directory (outside
     // $HOME/.omega), do not leak the host user's ambient ~/.claude/skills into the session unless
     // CLAUDE_CONFIG_DIR was explicitly provided.
-    roots.push({ scope: "user", dir: path.join(home, ".claude", "skills") });
+    roots.push({ scope: SKILL_FILE_ROOTS[1].scope, dir: path.join(home, ".claude", skillFolder) });
   }
-  roots.push({ scope: "project", dir: path.join(workspaceRoot, ".omega", "skills") });
-  roots.push({ scope: "project", dir: path.join(workspaceRoot, ".claude", "skills") });
-  roots.push({ scope: "project", dir: path.join(workspaceRoot, ".agents", "skills") });
+  for (const root of SKILL_FILE_ROOTS.slice(2)) {
+    roots.push({ scope: root.scope, dir: path.join(workspaceRoot, root.folder.replace("<project>/", "")) });
+  }
   return { roots, skipped };
 }
 
@@ -185,7 +196,7 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
- * Find and parse the SKILL.md folders of the four roots. It does not throw: an unreadable root, entry or file, and every
+ * Find and parse the SKILL.md folders of the configured roots. It does not throw: an unreadable root, entry or file, and every
  * cap, is a skip with its reason. A dot-folder, a plain file in a root and a folder with no SKILL.md are passed over
  * without a line, as the harness does.
  */

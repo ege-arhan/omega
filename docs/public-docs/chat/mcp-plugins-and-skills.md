@@ -5,7 +5,7 @@
 
 <!-- glance -->
 - **Surface:** `omega chat`, set up with `omega mcp`, `omega plugins` and `omega skill`; in a checkout, `omega` is `node packages/cli/dist/index.js`
-- **Where it is kept:** MCP servers in `~/.omega/config.json`, plugins in `~/.omega/plugins.json`, skill files in `<project>/.omega/skills/`
+- **Where it is kept:** MCP servers in `~/.omega/config.json`, plugins in `~/.omega/plugins.json`, skill files in the user and project roots listed in [Skill folders](#skill-folders)
 - **Evidence:** keyless CI examples use a real stdio MCP server; the larger example substitutes a scripted model.
 - **Run it:** `node --import tsx --import ./examples/docs/_shared/preload.ts examples/docs/chat/ch2/mcp.ts`
 - **Errors:** see [How it behaves under failure](#how-it-behaves-under-failure)
@@ -324,6 +324,7 @@ Omega reads these folders in order, and the first skill of a name wins:
 | 2 | `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills` | user | in every directory trust state |
 | 3 | `<project>/.omega/skills` | project | the directory is trusted, or has no decision (as for `AGENTS.md`) |
 | 4 | `<project>/.claude/skills` | project | the directory is trusted, or has no decision (as for `AGENTS.md`) |
+| 5 | `<project>/.agents/skills` | project | the directory is trusted, or has no decision (as for `AGENTS.md`) |
 
 | Rule | What Omega does |
 |---|---|

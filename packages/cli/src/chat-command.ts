@@ -13,7 +13,7 @@ import {
 } from "./chat/auto-compaction.js";
 import { contextWindowForModel } from "./chat/tui/context-ledger.js"; import { overlaySessionVendor } from "./connect/model-registry-overlay.js";
 import { withKnownCredentialMemoryWrites } from "./chat/known-credential-memory.js";
-import { durableTurnRunId } from "./chat/durable-turn.js"; import { createLifecycleHookConfigWarner } from "./chat/lifecycle-hooks.js"; import { chatNobodyCanAnswer, chatReducedRunStopOption, dispatchHoldingReducedRunStop, reducedDirectoryRunStop, refusedToolNames, renderReducedRunStop, reportReducedRunRefusals, takeReducedRunRefusals } from "./chat/reduced-run-stop.js";
+import { durableTurnRunId } from "./chat/durable-turn.js"; import { createLifecycleHookConfigWarner, runWorkspaceLifecycleHooks } from "./chat/lifecycle-hooks.js"; import { createNotifyRouter, fileNotifySettingsStore, notifySettingsFilePath } from "./chat/notify-sinks.js"; import { turnFailureHeadline } from "./chat/tui/notify-policy.js"; import { notifyTerminal } from "./chat/tui/notify.js"; import { chatNobodyCanAnswer, chatReducedRunStopOption, dispatchHoldingReducedRunStop, reducedDirectoryRunStop, refusedToolNames, renderReducedRunStop, reportReducedRunRefusals, takeReducedRunRefusals } from "./chat/reduced-run-stop.js";
 import { drainDueScheduledTaskStore, scheduledLineRefusal, scheduledPromptRefusal } from "./chat/scheduler.js";
 import { workspaceOmegaStoresTrusted, workspaceOmegaWithheldNotice, workspaceScheduledTaskStore } from "./chat/scheduler-store.js";
 import { createScheduleSurfaceBeaconWriter } from "./schedule-daemon.js";
@@ -1428,6 +1428,24 @@ async function runChatCommand(
   runtimeForgeEnabled = forgeEnabled;
   runtimePreactionDeny = preactionDeny;
   const effectiveEnv = io.env ?? process.env;
+  const notifySettingsStore = fileNotifySettingsStore(notifySettingsFilePath(effectiveEnv));
+  const notifyRouter = createNotifyRouter({
+    loadSettings: () => notifySettingsStore.load(),
+    env: effectiveEnv,
+    ...(io.fetch !== undefined ? { fetchImpl: io.fetch } : {}),
+    writeTerminal: (decision) => {
+      if (!json) notifyTerminal(decision, (text) => writeOut(io, text));
+    },
+    onNotify: (payload) => {
+      void runWorkspaceLifecycleHooks({
+        workspaceRoot,
+        env: effectiveEnv,
+        event: "Notification",
+        reason: payload.kind,
+        message: payload.message
+      }).catch(() => undefined);
+    }
+  });
   const verifyTreeController = createVerifyTreeController({
     initialMode: resolveVerifyTreeMode({ args, env: effectiveEnv, config }),
     env: effectiveEnv,
@@ -2777,6 +2795,12 @@ async function runChatCommand(
     if (runError !== undefined) {
       const hardBudgetHit = findChatHardBudgetExceededError(runError);
       if (hardBudgetHit !== undefined) {
+        notifyRouter({
+          kind: "turn-failed",
+          elapsedMs: phase1ElapsedMs,
+          toolCalls: toolCalls.length,
+          headline: turnFailureHeadline(hardBudgetHit.message)
+        });
         if (eventStream !== undefined) {
           eventStream.finish("failed", undefined, hardBudgetHit.message);
           eventStream = undefined;
@@ -2786,6 +2810,12 @@ async function runChatCommand(
         break;
       }
       const message = runError instanceof Error ? runError.message : String(runError);
+      notifyRouter({
+        kind: "turn-failed",
+        elapsedMs: phase1ElapsedMs,
+        toolCalls: toolCalls.length,
+        headline: turnFailureHeadline(message)
+      });
       const reducedStop = reducedDirectoryRunStop(runError);
       if (eventStream !== undefined) {
         takeReducedRunRefusals(reducedRunStop);
@@ -2861,6 +2891,12 @@ async function runChatCommand(
     }
 
     const run = runOutputWithAdditionalToolResults(output as RunOutput, memberToolTurn.additionalToolResults);
+    notifyRouter({
+      kind: "turn-complete",
+      elapsedMs: phase1ElapsedMs,
+      toolCalls: toolCalls.length,
+      replyPreview: chooseAssistantContent(contentToText(run.content), completedContent)
+    });
     const workflowReceipt = buildChatWorkflowTurnReceipt({
       choice: workflowRun.choice,
       route: workflowRun.route,
